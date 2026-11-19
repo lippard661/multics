@@ -25,7 +25,7 @@ my $pgrep_bin   = '/usr/bin/pgrep';
 my $target_user = '_multics';
 my $session     = 'multics';
 my $pane        = "$session:0.0";
-my $pexp        = '.*dps8 /home/_multics/MR12.8_boot.ini';    # same as rc script
+my $pexp        = '.*dps8 /home/_multics/MR12.9_boot.ini';    # same as rc script
 my $console_log = '/home/_multics/.shutdown-console.log';      # kept for debugging
 
 # Log out all daemons with 'logout * * *' before 'shut' (the clean way).

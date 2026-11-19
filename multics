@@ -4,7 +4,7 @@
 
 daemon="/usr/bin/tmux"
 daemon_user="_multics"
-daemon_flags="new-session -d -s multics '/usr/local/bin/dps8 /home/_multics/MR12.8_boot.ini'"
+daemon_flags="new-session -d -s multics '/usr/local/bin/dps8 /home/_multics/MR12.9_boot.ini'"
 
 # Default timeout for start/stop. A clean Multics shutdown (logging out
 # daemons, dropping to BCE, halting) takes far longer than rc.subr's 30 s
@@ -17,7 +17,7 @@ daemon_timeout="240"
 . /etc/rc.d/rc.subr
 
 # Match the simulator process itself, not the tmux server.
-pexp=".*dps8 /home/_multics/MR12.8_boot.ini"
+pexp=".*dps8 /home/_multics/MR12.9_boot.ini"
 
 rc_reload=NO
 

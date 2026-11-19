@@ -39,7 +39,9 @@ operating systems can be found here:
 
 https://dps8m.gitlab.io/dps8m/
 
-I'm using r3.1.0, built from source.
+I'm using dps8 r3.2.0, built from source. The rc script and shutdown
+script were originally built for MR12.8 and are now updated for
+MR12.9.
 
 Information on setting up the Multics simulator on the latest release
 can be found here:
