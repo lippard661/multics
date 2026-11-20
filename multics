@@ -4,7 +4,7 @@
 
 daemon="/usr/bin/tmux"
 daemon_user="_multics"
-daemon_flags="new-session -d -s multics '/usr/local/bin/dps8 /home/_multics/MR12.9_boot.ini'"
+daemon_flags="new-session -d -s multics '/usr/local/sbin/dps8 /home/_multics/MR12.9_boot.ini'"
 
 # Default timeout for start/stop. A clean Multics shutdown (logging out
 # daemons, dropping to BCE, halting) takes far longer than rc.subr's 30 s
@@ -22,7 +22,7 @@ pexp=".*dps8 /home/_multics/MR12.9_boot.ini"
 rc_reload=NO
 
 rc_stop() {
-	/usr/local/bin/shutdown_multics.pl
+	/usr/local/sbin/shutdown_multics.pl
 }
 
 rc_cmd $1

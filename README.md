@@ -9,14 +9,19 @@ by Mark Davis for the Honeywell-sponsored Explorers Post 414 members
 to introduce them to Multics basics, now updated for the Multics
 simulator age.
 
-The main directory retains its original purpose. PL/I
-implementations of Unix-like tools are in the UnixOnMultics
-subdirectory and implementations of Multics-like tools
-for Unix are in the MulticsOnUnix subdirectory.
+The main directory retains its original purpose, and includes an
+OpenBSD rc script for running the Multics simulator as a daemon
+(multics) and an rc script for running the multics_ip_gateway for
+use with Multics networking in MR12.9 (multics_ip_gateway).
+
+PL/I implementations of Unix-like tools are in the UnixOnMultics
+subdirectory and implementations of Multics-like tools for Unix are in
+the MulticsOnUnix subdirectory.
 
 Currently in UnixOnMultics: unix_patch.pl1, unix_diff.pl1,
 encode_base64.pl1, decode_base64.pl1, sha256.pl1,
-secure_hash_.pl1, and secure_hash_state.incl.pl1.
+secure_hash_.pl1, and secure_hash_state.incl.pl1, these are
+all part of Multics MR12.9.
 
 Currently in MulticsOnUnix: abbrev.zsh (Multics abbrev for zsh; I'm
 currently using it on macOS), links to Archive::Multics and MBasic

@@ -1,0 +1,23 @@
+#!/bin/ksh
+# /etc/rc.d/multics_ip_gateway
+
+daemon="/usr/local/sbin/multics_ip_gateway"
+daemon_flags="/home/_multics/gateway.toml"
+daemon_user="_multics"
+daemon_logger="daemon.info"
+
+. /etc/rc.d/rc.subr
+
+rc_bg=YES
+
+rc_pre() {
+	chown _multics /dev/tun0
+	chmod 600 /dev/tun0
+	install -d -o _multics -g _multics -m 0750 /var/run/multics
+}
+
+rc_reload() {
+	pkill -USR1 -xf "${daemon} ${daemon_flags}"
+}
+
+rc_cmd $1

@@ -1,6 +1,6 @@
 #!/usr/bin/perl
 #
-# /usr/local/bin/shutdown_multics.pl
+# /usr/local/sbin/shutdown_multics.pl
 #
 # Prompt-driven shutdown of the DPS8M Multics simulator running in tmux.
 # Instead of sleeping for fixed intervals, it logs everything the console
