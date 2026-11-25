@@ -1,0 +1,16 @@
+#!/bin/ksh
+# /etc/rc.d/multics_ncp
+
+daemon="/usr/local/sbin/multics_ncp"
+daemon_flags="-c /home/_multics/ncp.toml"
+daemon_user="_multics"
+
+. /etc/rc.d/rc.subr
+
+rc_bg=YES
+
+rc_pre() {
+	install -d -o _multics -g _multics -m 0750 /var/run/multics
+}
+
+rc_cmd $1

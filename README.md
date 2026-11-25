@@ -11,8 +11,9 @@ simulator age.
 
 The main directory retains its original purpose, and includes an
 OpenBSD rc script for running the Multics simulator as a daemon
-(multics) and an rc script for running the multics_ip_gateway for
-use with Multics networking in MR12.9 (multics_ip_gateway).
+(multics), and rc scripts for running the multics_ip_gateway,
+multics_ncp (for Chaosnet), and cbridge (for Chaosnet) for use with
+Multics networking in MR12.9 (multics_ip_gateway).
 
 PL/I implementations of Unix-like tools are in the UnixOnMultics
 subdirectory and implementations of Multics-like tools for Unix are in
