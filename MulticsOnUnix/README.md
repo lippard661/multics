@@ -7,6 +7,9 @@ abbrev.zsh
 Multics abbrev facility in bash:
 abbrev.bash
 
+Multics abbrevs support (without the dot-commands) in ksh:
+abbrev.ksh
+
 Also see Multics Basic:
 https://github.com/lippard661/MBasic
 
