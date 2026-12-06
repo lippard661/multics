@@ -16,7 +16,7 @@
 #
 #   .a   name rest-of-line   add; expands ANYWHERE in the line
 #   .ab  name rest-of-line   add; expands only at beginning of line, or
-#                            directly after ; | || && ( (the Multics bol rule)
+#                             directly after ; | || && ( (the Multics bol rule)
 #   .af / .abf               same, but force -- no query on redefinition
 #   .d / .dl / .delete names delete
 #   .l   [names]             list: name, b-switch, definition
@@ -39,6 +39,16 @@
 # need extglob or any other shopt, and leaves your shell options alone.
 #
 # Install:  source /path/to/abbrev.bash   from ~/.bashrc
+#
+# History:
+#   1.0  7 November 2026    Initial version.
+#   1.1  6 December 2026    "/", "=" and ":" now end a word without starting a
+#                           new command, so non-bol abbrevs expand inside paths
+#                           and assignments ("cd [hd]/bin", "PATH=[hd]/bin:...").
+#                           A word directly followed by "=" is never expanded
+#                           (a variable assignment such as "ll=foo").
+#                           .a/.ab refuse names containing ; | & ( ) / = : or
+#                           whitespace, since such names could never match.
 #==============================================================================
 
 : "${ABBREV_PROFILE:=$HOME/.abbrev_profile}"
@@ -95,7 +105,11 @@ _abbrev_expand_line() {
   # Break characters.  Multics' abbrev tokenised on a break set that included
   # ";"; MTB763 proposed adding the pipe token so that "lsc ;| dis" would work.
   # We treat ; | & ( ) as breaks, which is that fix plus the shell's own set.
-  local -r BRK=';|&()'
+  # SOFT characters also end a word but do not start a new command, so a
+  # non-bol abbrev can expand inside a path or assignment: "cd [hd]/bin",
+  # "PATH=[hd]/bin:$PATH".  (Multics broke words at its pathname separators
+  # > and < in the same way.)
+  local -r BRK=';|&()' SOFT='/=:'
 
   for (( pass = 1; pass <= ABBREV_MAX_PASSES; pass++ )); do
     out= ; rest=$line ; bol=1 ; changed=0
@@ -110,11 +124,16 @@ _abbrev_expand_line() {
           [[ -n $sep ]] || sep=$rest
           out+=$sep; rest=${rest#"$sep"}; bol=1
           ;;
+        [$SOFT]*)                         # soft break: copy, still mid-command
+          out+=${rest:0:1}; rest=${rest:1}; bol=0
+          ;;
         *)                                # a word
-          word=${rest%%[[:space:]$BRK]*}
+          word=${rest%%[[:space:]$BRK$SOFT]*}
           [[ -n $word ]] || word=$rest
           rest=${rest#"$word"}
-          if [[ -n ${_ABBREV_DEF[$word]} ]] &&
+          # A word directly followed by = is a variable name (ll=foo), not an
+          # abbrev.
+          if [[ -n ${_ABBREV_DEF[$word]} && $rest != "="* ]] &&
              { [[ ${_ABBREV_BOL[$word]} != b ]] || (( bol )); }; then
             out+=${_ABBREV_DEF[$word]}
             changed=1
@@ -200,6 +219,10 @@ _abbrev_add() {                   # <b|-> <force> <name> <definition>
   local bol=$1 force=$2 name=$3 def=$4 ans
   [[ -n $name && -n $def ]] || {
     echo "abbrev: usage: ${ABBREV_ESCAPE}a NAME REST-OF-LINE" >&2; return 1; }
+  if [[ $name == *[[:space:]';|&()/=:']* ]]; then
+    echo "abbrev: \"$name\" contains a break character (; | & ( ) / = : or space)" >&2
+    return 1
+  fi
   if [[ -n ${_ABBREV_DEF[$name]} && $force != f ]]; then
     printf 'abbrev: "%s" is "%s". Redefine? ' "$name" "${_ABBREV_DEF[$name]}"
     read -r ans
