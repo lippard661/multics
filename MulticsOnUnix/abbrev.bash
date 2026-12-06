@@ -49,6 +49,8 @@
 #                           (a variable assignment such as "ll=foo").
 #                           .a/.ab refuse names containing ; | & ( ) / = : or
 #                           whitespace, since such names could never match.
+#                           .l and friends now find bracketed names such as
+#                           [hd]; they were being read as patterns.
 #==============================================================================
 
 : "${ABBREV_PROFILE:=$HOME/.abbrev_profile}"
@@ -266,12 +268,13 @@ _abbrev_list() {                  # <all|b|^b> <exact|pre|sub> names...
     [[ $filter == '^b' && ${_ABBREV_BOL[$n]} == b ]] && continue
     if (( $# )); then
       show=0
-      # $s is unquoted on purpose: as in the zsh version, names may be globs.
+      # Literal match first (so "[hd]" finds the abbrev named [hd]), then
+      # as a pattern (so "q*" works).
       for s in "$@"; do
         case $mode in
-          exact) [[ $n == $s   ]] && show=1 ;;
-          pre)   [[ $n == $s*  ]] && show=1 ;;
-          sub)   [[ $n == *$s* ]] && show=1 ;;
+          exact) [[ $n == "$s"   || $n == $s   ]] && show=1 ;;
+          pre)   [[ $n == "$s"*  || $n == $s*  ]] && show=1 ;;
+          sub)   [[ $n == *"$s"* || $n == *$s* ]] && show=1 ;;
         esac
       done
       (( show )) || continue
