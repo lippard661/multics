@@ -1,4 +1,10 @@
-Convert from and to base64 (this and next two to be part of >aml>bound_unix_tools_)
+The following are included with MR12.9, but there are new versions on
+Gold Hill Multics that support unpacked16 and packed9 formats in addition
+to dense9. Archive::Multics (see MulticsonUnix) supports all of these
+formats for gzipped archives.
+
+In >aml>bound_unix_tools_:
+Convert from and to base64:
 * decode_base64.pl1
 * encode_base64.pl1
 
