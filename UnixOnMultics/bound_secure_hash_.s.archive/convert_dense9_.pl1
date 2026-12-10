@@ -6,6 +6,10 @@
      Written, provide subroutine to convert Multics files to dense9 format for
      use outside Multics, or external dense9 format files back to Multics
      format.
+  3) change(2026-12-07,Lippard), approve(2026-12-07,AML):
+     Add $pack9 and $unpack9, the same packing padded to an octet
+     rather than to 72 bits, and the added name convert_packed9_.
+     See the notes below.
                                                    END HISTORY COMMENTS */
 
 /* *********************************************************
@@ -20,28 +24,59 @@
 /* A Multics word is 36 bits and the rest of the world counts in octets, so
    any exchange of native binary has to say how the one becomes the other.
    This subroutine performs the lossless derivation: the storage is taken as
-   a bit string, padded on the right with zeros to a multiple of 72 bits, and
-   each 72-bit group becomes nine octets, the most significant bit of the
-   group first.  Two words become nine octets exactly, and nothing is
-   discarded.
+   a bit string, and each 72-bit group becomes nine octets, the most
+   significant bit of the group first.  Two words become nine octets
+   exactly, and nothing is discarded.
 
-   This is the derivation secure_hash_ applies internally for
-   SHA_PACK_DENSE9, so a segment packed by $pack and hashed anywhere else
-   has the digest that the sha256 command prints for it under -dense9.  That
-   correspondence is the test of both programs, and it is the reason the
-   group is 72 bits rather than 8 or 36: a group of 72 bits is a whole
-   number of words and a whole number of octets at the same time, and no
-   smaller quantity is both.
+   Two forms differ only in what pads the end, and both are provided:
 
-   The bit count travels separately.  Nine octets could have come from
-   anything between 1 and 72 bits, so an octet count cannot express the
-   length of what it holds, and $unpack takes the bit count as an input
-   rather than deducing one.  Anything that carries Multics storage in this
-   form -- a file, a message, an archive member -- has to carry the bit count
-   with it.
+   dense9     $pack and $unpack.  The storage is padded on the right with
+	      zeros to a multiple of 72 bits, so the result is always a
+	      whole number of groups, 9 * ceil(bits/72) octets.
+   packed9    $pack9 and $unpack9.  The bits are padded only to an
+	      octet, ceil(9 * characters / 8) octets, which is what the
+	      dps8m conv9 utility calls packed-9.
+
+   So packed9 is dense9 with the fill of the last group left off, and the
+   two are the same octets whenever the bit count is a multiple of 72 -- an
+   even word count, or a character count that is a multiple of eight.
+   Otherwise packed9 is shorter by that fill, which is four octets for
+   word-aligned storage and one to seven in general.  Both pack the same
+   bits in the same order, so neither loses anything.
+
+   This segment carries the added name convert_packed9_, so a caller
+   wanting the second form may write convert_packed9_$pack9 and
+   convert_packed9_$unpack9 and have the name agree with the form.  An
+   entry name alone would read oddly, since both forms pack to nine bits.
+   Those references resolve because of the added name rather than because
+   of anything in this source: pack9 and unpack9 are ordinary entry points
+   of this one segment, and convert_dense9_$pack9 reaches the same code.
+   If this segment is ever bound, the bindfile has to carry the added name
+   as well, since a bound segment resolves an entry under the segment name
+   it was referenced by.
+
+   These are the derivations secure_hash_ applies internally for
+   SHA_PACK_DENSE9 and SHA_PACK_PACKED9, so a segment packed here and
+   hashed anywhere else has the digest the sha256 command prints for it
+   under the matching control argument.  That correspondence is the test of
+   both programs.  The group is 72 bits rather than 8 or 36 because 72 is a
+   whole number of words and a whole number of octets at the same time, and
+   no smaller quantity is both; that is what lets either form be produced a
+   group at a time with no carry state.
+
+   The bit count travels separately, and it is an input to both unpacking
+   entries rather than something deduced.  The two forms differ in how much
+   an octet count would tell you if they did deduce it.  A dense9 length is
+   consistent with 72 bit counts, so it says nothing.  A packed9 length
+   determines the character count exactly, since ceil(9n/8) is strictly
+   increasing in n -- but a character count is not a bit count, and the two
+   agree only when the bit count is a multiple of nine.  Neither entry
+   guesses: anything that carries Multics storage in either form -- a file,
+   a message, an archive member -- has to carry the bit count with it.
 
    Speed.  Nine bit-string moves are made per group in each direction, which
-   is what the repacking costs; there is no arithmetic in the loops.  A
+   is what the repacking costs; there is no arithmetic in the loops, and
+   packed9 costs no more than dense9 -- it makes fewer moves, not more.  A
    caller with a large segment should convert it in pieces rather than
    demanding an output area the size of the whole, and the pieces may be any
    whole number of groups, since a group boundary is also a word boundary
@@ -52,6 +87,16 @@
 convert_dense9_: proc;
 
 	return;					/* not an entry point */
+
+/* The added name convert_packed9_ is the one a caller of the packed9
+   entries uses.  A reference to the name by itself needs a definition of
+   that name in the segment, so here is one; like the procedure statement
+   above, it is not a thing to call.				*/
+
+convert_packed9_:
+	entry;
+
+	return;					/* nor is this */
 
 /* Parameters */
 
@@ -71,6 +116,8 @@ dcl  noctets fixed bin (24);				/* octets */
 dcl  nobits fixed bin (24);				/* 9 * noctets */
 dcl  ngroups fixed bin (24);
 dcl  navail fixed bin;
+dcl  nthis fixed bin;				/* octets of this group wanted */
+dcl  to_group bit (1) aligned;			/* dense9, not packed9 */
 dcl  i fixed bin (24);				/* a segment holds 130560 groups */
 dcl  j fixed bin;
 dcl  group bit (72) aligned;
@@ -103,6 +150,20 @@ pack:
 	entry (a_in_ptr, a_bit_count, a_out_ptr, a_octet_max, a_octet_count,
 	     a_code);
 
+	to_group = "1"b;
+	goto pack_common;
+
+/* pack9 -- the same, stopping short of the last group's fill.  The
+   loop below is shared: noctets is the only difference, and under dense9 it
+   is always 9 * ngroups, so nthis is always 9 and nothing is left off. */
+
+pack9:
+	entry (a_in_ptr, a_bit_count, a_out_ptr, a_octet_max, a_octet_count,
+	     a_code);
+
+	to_group = "0"b;
+
+pack_common:
 	a_code = 0;
 	a_octet_count = 0;
 	nbits = a_bit_count;
@@ -110,7 +171,10 @@ pack:
 	then goto bad_arg;
 
 	ngroups = divide (nbits + 71, 72, 24, 0);
-	noctets = 9 * ngroups;
+	if to_group
+	then noctets = 9 * ngroups;
+	else noctets =
+	     divide (9 * divide (nbits + 8, 9, 24, 0) + 7, 8, 24, 0);
 	a_octet_count = noctets;
 
 	if noctets > a_octet_max
@@ -132,7 +196,8 @@ pack:
 	     navail = min (72, nbits - (i - 1) * 72);
 	     substr (group, 1, navail) =
 		substr (in_storage, (i - 1) * 72 + 1, navail);
-	     do j = 1 to 9;
+	     nthis = min (9, noctets - 9 * (i - 1));
+	     do j = 1 to nthis;
 		substr (out_octets, 81 * (i - 1) + 9 * j - 8, 9) =
 		     "0"b || substr (group, 8 * j - 7, 8);
 	     end;
@@ -140,14 +205,28 @@ pack:
 
 	return;
 
-/* unpack -- octets to storage.  The bit count is an input: it cannot be
-   recovered from the octet count, and the two must agree exactly, so that a
-   stream truncated or joined to another is reported rather than quietly
-   delivering the wrong length.					*/
+/* unpack -- octets to storage.  The bit count is an input, since an octet
+   count determines it under neither form, and the two must agree exactly,
+   so that a stream truncated or joined to another is reported rather than
+   quietly delivering the wrong length.				*/
 
 unpack:
 	entry (a_in_ptr, a_octet_count, a_out_ptr, a_bit_count, a_code);
 
+	to_group = "1"b;
+	goto unpack_common;
+
+/* unpack9 -- the same, with the last group short.  The fill that
+   dense9 would carry is zero by construction and lies past the bit count
+   in any case, so the group is zeroed and only the octets present are read
+   into it.							*/
+
+unpack9:
+	entry (a_in_ptr, a_octet_count, a_out_ptr, a_bit_count, a_code);
+
+	to_group = "0"b;
+
+unpack_common:
 	a_code = 0;
 	nbits = a_bit_count;
 	noctets = a_octet_count;
@@ -155,7 +234,12 @@ unpack:
 	then goto bad_arg;
 
 	ngroups = divide (nbits + 71, 72, 24, 0);
-	if noctets ^= 9 * ngroups
+	if to_group
+	then do;
+	     if noctets ^= 9 * ngroups then goto bad_arg;
+	end;
+	else if noctets ^=
+	     divide (9 * divide (nbits + 8, 9, 24, 0) + 7, 8, 24, 0)
 	then goto bad_arg;
 	if nbits = 0 then return;
 
@@ -167,7 +251,9 @@ unpack:
 	nobits = 9 * noctets;
 
 	do i = 1 to ngroups;
-	     do j = 1 to 9;
+	     group = "0"b;				/* a short last group */
+	     nthis = min (9, noctets - 9 * (i - 1));
+	     do j = 1 to nthis;
 		substr (group, 8 * j - 7, 8) =
 		     substr (in_octets, 81 * (i - 1) + 9 * j - 7, 8);
 	     end;

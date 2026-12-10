@@ -2,6 +2,9 @@
 /****^  HISTORY COMMENTS:
   1) change(2026-09-22,Lippard), approve(2026-09-22,036):
      Written.
+  2) change(2026-12-07,Lippard), approve(2026-12-07,AML):
+     Add -packed9, the same packing padded to an octet rather than to
+     72 bits, with a -packed9 BITCOUNT header line.
                                                    END HISTORY COMMENTS */
 
 /* encode_base64  input_file  output_file  {-control_args}
@@ -18,13 +21,19 @@
  * The transcription is wrapped at 64 characters per line; the
  * decoder ignores those line breaks (and any other whitespace).
  *
- * Two derivations of octets from Multics storage are provided.
+ * Three derivations of octets from Multics storage are provided.
  * Under -byte8, the default, each 9-bit character is transferred
  * as its low 8 bits, which is exact for ordinary text (7-bit
  * ASCII) and loses the ninth bit of anything else.  Under
  * -dense9 the storage is converted by convert_dense9_$pack, two
  * words to nine octets, and nothing is lost; that is the
  * derivation for object segments and other native binary.
+ * -packed9 is the same packing, converted by
+ * convert_packed9_$pack9, padded to an octet rather than to a
+ * 72-bit group: the same octets whenever the bit count is a
+ * multiple of 72, and four to seven fewer at the end when it is
+ * not.  Use -dense9 until MR12.10 is installed and -packed9
+ * after it.
  *
  * Under -byte8 a warning is written if the input has a ninth bit
  * set anywhere, or a bit count that is not a multiple of nine,
@@ -32,13 +41,19 @@
  * behind.  The warning comes before the output segment is made,
  * so the command can be abandoned rather than undone.
  *
- * A -dense9 transcription begins with a header line
+ * A -dense9 or -packed9 transcription begins with a header line
  *
  *    -dense9 BITCOUNT
+ *    -packed9 BITCOUNT
  *
  * because the bit count cannot be recovered from the octets: nine
- * of them could have come from anything between 1 and 72 bits.
- * decode_base64 reads that line and restores the bit count, so it
+ * dense9 octets could have come from anything between 1 and 72
+ * bits, and a packed9 length gives back the character count but
+ * not the bit count.  The count is also the only check on the
+ * length of what arrives: without it every octet count is
+ * self-consistent under packed9, and a transcription truncated at
+ * a quartet boundary would decode to a short segment in silence.
+ * decode_base64 reads the line and restores the bit count, so it
  * needs no control argument of its own.  A transcription without
  * such a line is byte8, as before, and files already made by this
  * command are unaffected.
@@ -70,6 +85,8 @@ encode_base64:
                             fixed bin(35));
    dcl expand_pathname_ entry (char(*), char(*), char(*),
                                fixed bin(35));
+   dcl convert_packed9_$pack9 entry (ptr, fixed bin(24), ptr,
+      fixed bin(24), fixed bin(24), fixed bin(35));
    dcl convert_dense9_$pack entry (ptr, fixed bin(24), ptr,
                                    fixed bin(24), fixed bin(24),
                                    fixed bin(35));
@@ -101,7 +118,7 @@ encode_base64:
    dcl code    fixed bin (35);
    dcl (nargs, argno, npaths) fixed bin;
    dcl col     fixed bin (24);
-   dcl dense9  bit (1);
+   dcl deriv   fixed bin;		/* a SHA_PACK_ value */
    dcl in_bits fixed bin (24);
    dcl (done_bits, chunk_bits, nocts) fixed bin (24);
    dcl (nwords, w, t) fixed bin (24);
@@ -136,8 +153,8 @@ encode_base64:
    dcl LINEW fixed bin int static options (constant) init (64);
    dcl USAGE char (43) int static options (constant)
       init ("Usage: encode_base64 input_file output_file");
-   dcl OPTS char (50) int static options (constant)
-      init ("{-byte8 | -dense9} {-force} {-digest | -no_digest}");
+   dcl OPTS char (61) int static options (constant)
+      init ("{-byte8 | -dense9 | -packed9} {-force} {-digest | -no_digest}");
    dcl force_sw bit (1);
    dcl sb_area (20) fixed bin (35) aligned;
    dcl NL char (1);
@@ -146,7 +163,7 @@ encode_base64:
    NL = byte (10);
    in_ptr  = null ();
    tgt_ptr = null ();
-   dense9  = "0"b;
+   deriv   = SHA_PACK_BYTE8;
    force_sw = "0"b;
    digest_sw = "1"b;
    npaths  = 0;
@@ -159,9 +176,11 @@ encode_base64:
       if argl > 0 then
          if substr (arg_str, 1, 1) = "-" then do;
             if arg_str = "-dense9" | arg_str = "-d9" then
-               dense9 = "1"b;
+               deriv = SHA_PACK_DENSE9;
+            else if arg_str = "-packed9" | arg_str = "-p9" then
+               deriv = SHA_PACK_PACKED9;
             else if arg_str = "-byte8" | arg_str = "-b8" then
-               dense9 = "0"b;
+               deriv = SHA_PACK_BYTE8;
             else if arg_str = "-force" | arg_str = "-fc" then
                force_sw = "1"b;
             else if arg_str = "-digest" | arg_str = "-dg" then
@@ -219,7 +238,7 @@ next_arg:
     *      than testing each character, and the odd characters at
     *      the end are tested singly.
     */
-   if ^dense9 then do;
+   if deriv = SHA_PACK_BYTE8 then do;
       nwords = divide (in_bits, 36, 24, 0);
       high_bit = "0"b;
       do w = 1 to nwords while (^high_bit);
@@ -230,12 +249,17 @@ next_arg:
       end;
       if high_bit then
          call com_err_ (0, "encode_base64",
-            "Warning: ^a has a ninth bit set;^/the transcription carries only the low eight bits of^/each byte.  Use -dense9 for native binary.",
+            "Warning: ^a has a ninth bit set;^/the transcription"
+            || " carries only the low eight bits of^/each byte.  For"
+            || " native binary use -dense9 until MR12.10^/is installed"
+            || " and -packed9 after it.",
             rtrim (in_ent));
       tail_bits = mod (in_bits, 9);
       if tail_bits ^= 0 then
          call com_err_ (0, "encode_base64",
-            "Warning: the bit count of ^a^/is not a multiple of nine, so its last ^d bit^[s^;^] will^/not be transcribed.  Use -dense9 to carry the whole^/segment.",
+            "Warning: the bit count of ^a^/is not a multiple of nine,"
+            || " so its last ^d bit^[s^;^] will^/not be transcribed."
+            || "  Use -dense9 or -packed9 to carry^/the whole segment.",
             rtrim (in_ent), tail_bits, (tail_bits ^= 1));
    end;
 
@@ -253,7 +277,7 @@ next_arg:
 
    call put_header;
 
-   if ^dense9 then
+   if deriv = SHA_PACK_BYTE8 then
       call encode_octets (in_ptr, in_len);
 
    else do;
@@ -262,14 +286,28 @@ next_arg:
        *      a number of octets divisible by three, so no quartet
        *      ever straddles two buffers and no "=" padding can
        *      appear before the end.
+       *
+       *      That is also why packed9 may use $pack9 on every
+       *      buffer rather than only the last.  A buffer of whole
+       *      groups has a character count divisible by eight, so
+       *      there is no fill for $pack9 to leave off and it
+       *      returns what $pack would; only the final short
+       *      buffer differs, and its octet count need not be
+       *      divisible by three because the "=" padding belongs
+       *      there.
        */
       done_bits = 0;
       do while (done_bits < in_bits);
          chunk_bits = in_bits - done_bits;
          if chunk_bits > PACK_BITS then chunk_bits = PACK_BITS;
-         call convert_dense9_$pack
-            (addrel (in_ptr, divide (done_bits, 36, 24, 0)),
-             chunk_bits, addr (pack_buf), PACK_OCTETS, nocts, code);
+         if deriv = SHA_PACK_DENSE9 then
+            call convert_dense9_$pack
+               (addrel (in_ptr, divide (done_bits, 36, 24, 0)),
+                chunk_bits, addr (pack_buf), PACK_OCTETS, nocts, code);
+         else
+            call convert_packed9_$pack9
+               (addrel (in_ptr, divide (done_bits, 36, 24, 0)),
+                chunk_bits, addr (pack_buf), PACK_OCTETS, nocts, code);
          if code ^= 0 then do;
             call com_err_ (code, "encode_base64",
                "Packing at bit ^d.", done_bits);
@@ -296,7 +334,8 @@ cleanup:
 /* ---- The header.  Zero, one or two lines, each beginning with
  *      a minus sign, which base64 text never does:
  *
- *         -dense9 BITCOUNT     the derivation, dense9 only
+ *         -dense9 BITCOUNT     the derivation and the bit count
+ *         -packed9 BITCOUNT    the same, padded to an octet
  *         -byte8               the derivation, only with a digest
  *         -sha256 DIGEST       of the octets this file carries
  *
@@ -310,8 +349,12 @@ cleanup:
 put_header:
    proc;
 
-   if dense9 then do;
+   if deriv = SHA_PACK_DENSE9 then do;
       call ioa_$rsnnl ("-dense9 ^d", hdr, hdr_len, in_bits);
+      call put_header_line;
+   end;
+   else if deriv = SHA_PACK_PACKED9 then do;
+      call ioa_$rsnnl ("-packed9 ^d", hdr, hdr_len, in_bits);
       call put_header_line;
    end;
    else if digest_sw then do;
@@ -363,9 +406,9 @@ put_raw:
 
 /* ---- The digest of the octets this transcription carries, which
  *      is the digest of the input storage under the very
- *      derivation being used: the dense9 packing of the storage
- *      is the octet stream.  So this is the number that sha256
- *      prints for the input with the same control argument, and
+ *      derivation being used: the packing of the storage is the
+ *      octet stream.  So this is the number that sha256 prints
+ *      for the input with the same control argument, and
  *      the number that shasum reports for the decoded file on a
  *      system that counts in octets.
  *
@@ -377,13 +420,10 @@ put_raw:
  */
 compute_digest:
    proc;
-   dcl mode fixed bin;
    dcl dg   bit (256) aligned;
    dcl cd   fixed bin (35);
 
-   if dense9 then mode = SHA_PACK_DENSE9;
-             else mode = SHA_PACK_BYTE8;
-   call secure_hash_$sha256_octets (in_ptr, in_bits, mode, dg, cd);
+   call secure_hash_$sha256_octets (in_ptr, in_bits, deriv, dg, cd);
    call secure_hash_$bit_to_hex (dg, hex, cd);
    end compute_digest;
 

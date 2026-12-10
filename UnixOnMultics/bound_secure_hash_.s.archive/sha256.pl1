@@ -5,6 +5,11 @@
   2) change(2026-09-25,Lippard), approve(2026-09-25,AML):
      Updated warning when used without -dense9 on files with the 9th bit set to
      match encode_base64.
+  3) change(2026-12-07,Lippard), approve(2026-12-07,AML):
+     Add -packed9, the same packing padded to an octet rather than to
+     72 bits; the sha256.nine_form value, which hashes nine-bit data
+     in that form instead of warning; and -derivation, which names the
+     derivation used.  See the notes below.
                                                    END HISTORY COMMENTS */
 
 /* **********************************************************
@@ -35,10 +40,18 @@
 				  that arrived here as octets, hashes to the
 				  value it has elsewhere.
 	-dense9, -d9		pack two words into nine octets, losing
-				  nothing.  For object segments and other
-				  native binary.  No other system computes
-				  this value.
-	-brief, -bf		print the hash alone, without the pathname.
+				  nothing, the storage padded to a multiple
+				  of 72 bits.  For object segments and other
+				  native binary.
+	-packed9, -p9		the same packing padded to an octet
+				  instead, which is what the dps8m conv9
+				  utility calls packed-9.  Also lossless,
+				  and never longer.
+	-brief, -bf		print the hash alone, without the pathname or
+				  the derivation line.
+	-derivation, -dv	name the derivation used on a line of its
+				  own before the hash.  (Default.)
+	-no_derivation, -ndv	leave that line out, keeping the pathname.
 	-check HASH, -ck HASH	compare the hash against HASH rather than
 				  printing it.  HASH is 64 hexadecimal digits
 				  in either case.  Exactly one value may be
@@ -48,11 +61,43 @@
    convention of sha256sum and cksum -a sha256 elsewhere.  In command form
    the pathname as typed follows, after two spaces, unless -brief is given;
    a -string value is never echoed.  The active function returns the 64
-   digits alone and accepts exactly one value to hash.
+   digits alone, accepts exactly one value to hash, and prints nothing,
+   so the derivation line is never written there whatever is asked for.
+
+   Three outputs, then: -derivation gives the derivation line and the hash
+   line, -no_derivation the hash line alone, -brief the hash alone.  The
+   first is the default because the derivation decides the digest, and a
+   value that depends on something the command chose should say what it
+   chose.
 
    A file whose ninth bits are not all zero still yields a digest, but a
    warning is printed on error_output: under -byte8 those bits did not reach
    the hash, so the value will not match a foreign copy of the file.
+
+   The value sha256.nine_form, in the user's default value segment, names
+   the derivation to use for a file that cannot be hashed as BYTE8 without
+   losing something: dense9 or packed9.  With it set, such a file is
+   hashed that way instead of drawing the warning, and the choice is made
+   by secure_hash_$sha256_file_auto, which scans the file before hashing
+   it; see that entry.  Without it, nothing changes.  An explicit
+   derivation always wins, and text is unaffected either way.
+
+   The value does not take unpacked16, which gzip.nine_form does:
+   secure_hash_ has no such derivation, and one is not worth adding, since
+   it would be 1.78 times the hashing for the same 256 bits.  unpacked16
+   earns its place in gzip because it changes what the match finder sees,
+   and hashing has no match finder.
+
+   -dense9 and -packed9 are the same bits in the same order and give the
+   same digest whenever the bit count is a multiple of 72, which is to say
+   an even word count; otherwise -packed9 leaves off the fill of the last
+   72-bit group and the two digests differ.  -dense9 is the one every tool
+   on both systems speaks today and the one recorded digests were taken
+   under, so it is what the warning names until MR12.10 is installed;
+   -packed9 is the better-shaped form -- its octet count gives back the
+   character count, where a -dense9 octet count leaves 72 bit counts open
+   -- and it is what the warning names afterwards.  Neither digest can be
+   recomputed into the other, so both remain available.
 
    Under -check the command says so when the hashes agree, and -brief
    suppresses that; a disagreement is always reported on error_output with
@@ -76,7 +121,14 @@ dcl  af_sw bit (1) aligned;
 dcl  brief_sw bit (1) aligned;
 dcl  check_sw bit (1) aligned;
 dcl  skip_next bit (1) aligned;
-dcl  mode fixed bin;
+dcl  mode fixed bin;				/* the derivation asked for */
+dcl  used fixed bin;				/* the one this item got */
+dcl  auto_sw bit (1) aligned;			/* no derivation was given */
+dcl  deriv_sw bit (1) aligned;			/* name the derivation used */
+dcl  nine_form_bad bit (1) aligned;
+dcl  nine_form fixed bin;
+dcl  nine_form_set bit (1) aligned;
+dcl  nine_form_read bit (1) aligned;
 dcl (nargs, argno, nitems) fixed bin;
 dcl  ap ptr;
 dcl  al fixed bin (21);
@@ -102,6 +154,18 @@ dcl  return_string char (ret_lth) varying based (retp);
 
 dcl  ME char (6) int static options (constant) init ("sha256");
 
+/* A null pointer asks value_ for the default value segment, and
+   PERMANENT_VALUE is bit 2 of the switch word.  value_ has no include
+   file, so both are declared here; the switch is bit (36) aligned
+   because that is what the entry takes.			*/
+
+dcl  DEFAULT_VALUE_SEGMENT ptr int static options (constant)
+	init (null ());
+dcl  PERMANENT_VALUE bit (36) aligned int static options (constant)
+	init ("01"b);
+dcl  NINE_FORM_VALUE char (16) int static options (constant)
+	init ("sha256.nine_form");
+
 dcl  HEX_DIGITS char (16) int static options (constant)
 	init ("0123456789abcdef");
 dcl  UPPER_AF char (6) int static options (constant) init ("ABCDEF");
@@ -112,6 +176,7 @@ dcl  LOWER_AF char (6) int static options (constant) init ("abcdef");
 dcl  com_err_ entry () options (variable);
 dcl  active_fnc_err_ entry () options (variable);
 dcl  ioa_ entry () options (variable);
+dcl  value_$get entry () options (variable);
 
 dcl  cu_$af_return_arg entry (fixed bin, ptr, fixed bin (21), fixed bin (35));
 dcl  cu_$arg_ptr entry (fixed bin, ptr, fixed bin (21), fixed bin (35));
@@ -121,12 +186,16 @@ dcl  secure_hash_$sha256_hex entry (ptr, fixed bin (24), char (*),
 	fixed bin (35));
 dcl  secure_hash_$sha256_file entry (char (*), char (*), fixed bin,
 	bit (256) aligned, fixed bin (35));
+dcl  secure_hash_$sha256_file_auto entry (char (*), char (*), fixed bin,
+	bit (256) aligned, fixed bin, fixed bin (35));
 dcl  secure_hash_$bit_to_hex entry (bit (*) aligned, char (*),
 	fixed bin (35));
 
 dcl  error_table_$badopt fixed bin (35) ext static;
 dcl  error_table_$bad_arg fixed bin (35) ext static;
 dcl  error_table_$bad_conversion fixed bin (35) ext static;
+dcl  error_table_$oldnamerr fixed bin (35) ext static;
+dcl  error_table_$noentry fixed bin (35) ext static;
 dcl  error_table_$noarg fixed bin (35) ext static;
 dcl  error_table_$not_act_fnc fixed bin (35) ext static;
 dcl  error_table_$too_many_args fixed bin (35) ext static;
@@ -167,9 +236,14 @@ sha:	entry;
 /* First pass: the control arguments. */
 
 	mode = SHA_PACK_BYTE8;
+	auto_sw = "1"b;
 	brief_sw = "0"b;
+	deriv_sw = "1"b;
 	check_sw = "0"b;
 	skip_next = "0"b;
+	nine_form_read = "0"b;
+	nine_form_set = "0"b;
+	nine_form_bad = "0"b;
 
 	do argno = 1 to nargs;
 	     if skip_next
@@ -229,11 +303,29 @@ sha:	entry;
 		check_sw = "1"b;
 	     end;
 	     else if arg = "-byte8" | arg = "-b8"
-	     then mode = SHA_PACK_BYTE8;
+	     then do;
+		mode = SHA_PACK_BYTE8;
+		auto_sw = "0"b;
+	     end;
 	     else if arg = "-dense9" | arg = "-d9"
-	     then mode = SHA_PACK_DENSE9;
+	     then do;
+		mode = SHA_PACK_DENSE9;
+		auto_sw = "0"b;
+	     end;
+	     else if arg = "-packed9" | arg = "-p9"
+	     then do;
+		mode = SHA_PACK_PACKED9;
+		auto_sw = "0"b;
+	     end;
 	     else if arg = "-brief" | arg = "-bf"
-	     then brief_sw = "1"b;
+	     then do;
+		brief_sw = "1"b;
+		deriv_sw = "0"b;
+	     end;
+	     else if arg = "-derivation" | arg = "-dv"
+	     then deriv_sw = "1"b;
+	     else if arg = "-no_derivation" | arg = "-ndv"
+	     then deriv_sw = "0"b;
 	     else do;
 		call error (error_table_$badopt, "^a", arg);
 		return;
@@ -322,6 +414,7 @@ hash_string:
 dcl  nbits fixed bin (24);
 
 	nbits = 9 * sl;
+	used = SHA_PACK_BYTE8;			/* the only form for a string */
 	call secure_hash_$sha256_hex (addr (str), nbits, hash, code);
 
 	if ^check_code ("the string") then return;
@@ -339,7 +432,23 @@ hash_path:
 	     return;
 	end;
 
-	call secure_hash_$sha256_file (dirname, ename, mode, digest, code);
+/* Where a nine_form is set and no derivation was given, the subroutine
+   chooses between BYTE8 and that form from what the file holds and says
+   which it used.  Without one, nothing changes: BYTE8 as before, and a
+   ninth bit draws the warning in check_code.			*/
+
+	if auto_sw
+	then if ^nine_form_ok () then return;
+
+	if auto_sw & nine_form_set
+	then call secure_hash_$sha256_file_auto (dirname, ename, nine_form,
+		digest, used, code);
+	else do;
+	     used = mode;
+	     call secure_hash_$sha256_file (dirname, ename, used, digest,
+		code);
+	end;
+
 	if ^check_code (arg) then return;
 
 	call secure_hash_$bit_to_hex (digest, hash, hcode);
@@ -366,7 +475,10 @@ dcl  name char (*) parameter;
 	if code = error_table_$bad_conversion
 	then do;
 	     call com_err_ (0, ME,
-		"Warning: ^a has a ninth bit set;^/the hash covers only the low eight bits of each byte.^/Use -dense9 for native binary.",
+		"Warning: ^a has a ninth bit set;^/the hash covers only the"
+		|| " low eight bits of each byte.^/For native binary use"
+		|| " -dense9 until MR12.10 is installed^/and -packed9 after"
+		|| " it.",
 		name);
 	     return ("1"b);
 	end;
@@ -379,6 +491,15 @@ dcl  name char (*) parameter;
 report:	proc (name);
 
 dcl  name char (*) parameter;
+
+/* The derivation line, ahead of whatever else is printed.  Not for the
+   active function, which returns a value and must print nothing, and
+   not for -string, which is hashed as BYTE8 with no choice to report.
+   It precedes a -check result as well: knowing which derivation was
+   compared is worth more there than anywhere.			*/
+
+	if deriv_sw & ^af_sw & length (name) ^= 0
+	then call ioa_ ("Derivation: ^a", deriv_name (used));
 
 	if check_sw
 	then call check_against (name);
@@ -434,6 +555,77 @@ dcl  a1 char (*) parameter;
 	else call com_err_ (cd, ME, ctl, a1);
 
      end error;
+
+/* nine_form_ok -- read sha256.nine_form, once, and say whether hashing
+   may go ahead.  OFF only when the value is there and holds something
+   that is not a derivation this subroutine has: that is a preference
+   that cannot be honoured, and falling back to BYTE8 would let it go
+   unnoticed for as long as the owner never looked.  No value segment,
+   or no such name in it, is the ordinary case and leaves BYTE8 and the
+   ninth-bit warning exactly as they were.
+
+   unpacked16 is refused by name rather than falling in with the rest,
+   because it is a derivation gzip has and this one does not, so a user
+   who has set gzip.nine_form to it will otherwise wonder why the same
+   word is wrong here.						*/
+
+nine_form_ok:
+	proc returns (bit (1) aligned);
+
+dcl  vval char (32) varying;
+dcl  vcode fixed bin (35);
+
+	if nine_form_read then return (^nine_form_bad);
+	nine_form_read = "1"b;
+
+	call value_$get (DEFAULT_VALUE_SEGMENT, PERMANENT_VALUE,
+	     NINE_FORM_VALUE, vval, vcode);
+	if vcode = error_table_$oldnamerr | vcode = error_table_$noentry
+	then return ("1"b);				/* nothing set */
+	if vcode ^= 0
+	then do;
+	     call error (vcode, "Reading the value ^a.", NINE_FORM_VALUE);
+	     nine_form_bad = "1"b;
+	     return ("0"b);
+	end;
+
+	if vval = "dense9" then nine_form = SHA_PACK_DENSE9;
+	else if vval = "packed9" then nine_form = SHA_PACK_PACKED9;
+	else if vval = "unpacked16"
+	then do;
+	     call error (error_table_$bad_arg,
+		"The value ^a is unpacked16.  secure_hash_ has no such"
+		|| "^/derivation; it must be dense9 or packed9.",
+		NINE_FORM_VALUE);
+	     nine_form_bad = "1"b;
+	     return ("0"b);
+	end;
+	else do;
+	     call error (error_table_$bad_arg,
+		"The value " || NINE_FORM_VALUE
+		|| " is ^a.^/It must be dense9 or packed9.", (vval));
+	     nine_form_bad = "1"b;
+	     return ("0"b);
+	end;
+
+	nine_form_set = "1"b;
+	return ("1"b);
+
+     end nine_form_ok;
+
+/* deriv_name -- the word for a derivation, for the -derivation line. */
+
+deriv_name:
+	proc (dv) returns (char (10) varying);
+
+dcl  dv fixed bin parameter;
+
+	if dv = SHA_PACK_BYTE8 then return ("byte8");
+	if dv = SHA_PACK_DENSE9 then return ("dense9");
+	if dv = SHA_PACK_PACKED9 then return ("packed9");
+	return ("unknown");
+
+     end deriv_name;
 
 usage:	proc;
 

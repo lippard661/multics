@@ -77,6 +77,8 @@ dcl  a_sp ptr parameter;
 dcl  a_dirname char (*) parameter;
 dcl  a_ename char (*) parameter;
 dcl  a_bits bit (*) aligned parameter;
+dcl  a_nine_mode fixed bin parameter;
+dcl  a_used_mode fixed bin parameter;
 
 /* Automatic */
 
@@ -178,6 +180,7 @@ sha256_octets:
 	entry (a_ptr, a_bitcnt, a_mode, a_digest, a_code);
 
 	if a_mode ^= SHA_PACK_BYTE8 & a_mode ^= SHA_PACK_DENSE9
+	     & a_mode ^= SHA_PACK_PACKED9
 	then do;
 	     a_code = error_table_$bad_arg;
 	     return;
@@ -203,6 +206,7 @@ sha256_init:
 	entry (a_sp, a_mode, a_code);
 
 	if a_mode ^= SHA_PACK_BYTE8 & a_mode ^= SHA_PACK_DENSE9
+	     & a_mode ^= SHA_PACK_PACKED9
 	then do;
 	     a_code = error_table_$bad_arg;
 	     return;
@@ -229,10 +233,13 @@ sha256_add:
 	call check_version (a_sp, a_code);
 	if a_code ^= 0 then return;
 
-/* Under DENSE9 the octet stream is defined on 72-bit groups, so every call
-   but the last must present a whole number of them.			*/
+/* Under DENSE9 and PACKED9 the octet stream is defined on 72-bit groups, so
+   every call but the last must present a whole number of them.  The two
+   forms differ only in the fill of the last group, and a chunk that is not
+   a whole number of groups is exactly the one that may carry a fill, so
+   the rule and the condition are the same for both.		*/
 
-	if sp -> sha256_state.mode = SHA_PACK_DENSE9
+	if sp -> sha256_state.mode ^= SHA_PACK_BYTE8
 	then do;
 	     if sp -> sha256_state.flags.tail_seen
 	     then do;
@@ -273,6 +280,7 @@ sha256_file:
 	entry (a_dirname, a_ename, a_mode, a_digest, a_code);
 
 	if a_mode ^= SHA_PACK_BYTE8 & a_mode ^= SHA_PACK_DENSE9
+	     & a_mode ^= SHA_PACK_PACKED9
 	then do;
 	     a_code = error_table_$bad_arg;
 	     return;
@@ -307,7 +315,7 @@ sha256_file:
    work to arrive at an error, and would leave the caller wondering how much
    of the file had been read.				*/
 
-	     if a_mode = SHA_PACK_DENSE9
+	     if a_mode ^= SHA_PACK_BYTE8
 	     then if ^groups_are_whole ()
 		then do;
 		     call msf_manager_$close (fcbp);
@@ -322,6 +330,121 @@ sha256_file:
 		call absorb (segp, bitcnt);
 	     end;
 msf_done:
+	     call msf_manager_$close (fcbp);
+	end;
+
+	else do;
+	     a_code = code;
+	     return;
+	end;
+
+	call wrap_up (a_digest, a_code);
+	return;
+
+/* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
+
+/* sha256_file_auto -- hash a file, choosing the derivation from what the
+   file holds.
+
+	call secure_hash_$sha256_file_auto (dirname, ename, nine_mode,
+	     digest, used_mode, code);
+
+   BYTE8 is used when no ninth bit is set anywhere in the file and the
+   bit count of every component is a multiple of nine, since it then
+   loses nothing and is the digest other systems compute from the plain
+   octets.  Otherwise nine_mode is used, which must be SHA_PACK_DENSE9
+   or SHA_PACK_PACKED9; SHA_PACK_BYTE8 there is error_table_$bad_arg,
+   since it would ask for the form being chosen against.  used_mode
+   returns the one applied, so a caller can say which it was.
+
+   This exists because the ninth bits cannot be seen from outside.
+   $sha256_file opens the file itself and reports a discarded ninth bit
+   afterwards, as error_table_$bad_conversion, by which point the BYTE8
+   digest has already been computed; a caller wanting to hash such a
+   file the other way would have to throw that away and pay for a second
+   pass.  Here the file is opened once and scanned first, which is a
+   mask against each word with an exit on the first hit -- a small
+   fraction of what the compression function costs over the same
+   storage, and on native binary it usually stops in the first few
+   words.
+
+   The rule is the one the gzip command applies, so that the two agree
+   about when a file needs nine bits.  Keeping it here rather than in
+   each caller is the point: a ninth-bit test is easy to write and easy
+   to write differently.
+
+   Under a nine-bit mode nothing is discarded, so bad_conversion cannot
+   arise and a zero code is returned; under BYTE8 the scan has already
+   established that there was nothing to discard.  Either way the code
+   says what it always says, and the caller needs no new one.	*/
+
+sha256_file_auto:
+	entry (a_dirname, a_ename, a_nine_mode, a_digest, a_used_mode,
+	     a_code);
+
+	a_used_mode = 0;
+	if a_nine_mode ^= SHA_PACK_DENSE9 & a_nine_mode ^= SHA_PACK_PACKED9
+	then do;
+	     a_code = error_table_$bad_arg;
+	     return;
+	end;
+
+	call initiate_file_ (a_dirname, a_ename, R_ACCESS, segp, bitcnt,
+	     code);
+
+	if code = 0
+	then do;					/* ordinary segment */
+	     if needs_nine (segp, bitcnt)
+	     then a_used_mode = a_nine_mode;
+	     else a_used_mode = SHA_PACK_BYTE8;
+	     call setup (a_used_mode);
+	     call absorb (segp, bitcnt);
+	     call terminate_file_ (segp, 0, TERM_FILE_TERM, (0));
+	end;
+
+	else if code = error_table_$dirseg
+	then do;					/* multisegment file */
+	     call msf_manager_$open (a_dirname, a_ename, fcbp, code);
+	     if code ^= 0
+	     then do;
+		a_code = code;
+		return;
+	     end;
+
+/* The components are walked to choose the derivation, then walked again
+   to hash.  The first walk stops at the first component that needs nine
+   bits, since one is enough to settle it for the whole file: the
+   derivation is a property of the digest, not of a component.	*/
+
+	     a_used_mode = SHA_PACK_BYTE8;
+	     do component = 0 by 1;
+		call msf_manager_$get_ptr (fcbp, component, "0"b, segp,
+		     bitcnt, code);
+		if code ^= 0 | segp = null () then go to auto_scanned;
+		if needs_nine (segp, bitcnt)
+		then do;
+		     a_used_mode = a_nine_mode;
+		     go to auto_scanned;
+		end;
+	     end;
+auto_scanned:
+
+	     if a_used_mode ^= SHA_PACK_BYTE8
+	     then if ^groups_are_whole ()
+		then do;
+		     call msf_manager_$close (fcbp);
+		     a_code = error_table_$bad_arg;
+		     return;
+		end;
+
+	     call setup (a_used_mode);
+	     do component = 0 by 1;
+		call msf_manager_$get_ptr (fcbp, component, "0"b, segp,
+		     bitcnt, code);
+		if code ^= 0 | segp = null () then go to auto_hashed;
+		call absorb (segp, bitcnt);
+	     end;
+auto_hashed:
 	     call msf_manager_$close (fcbp);
 	end;
 
@@ -367,6 +490,43 @@ bit_to_hex:
    file has a bit count that is not a multiple of 72 and is followed by
    another component.  Nothing is hashed here; only the bit counts are
    read.							*/
+
+/* needs_nine -- ON if this storage cannot go as BYTE8: some character
+   has its ninth bit set, or the bit count is not a whole number of
+   characters and BYTE8 would drop the remainder.  The whole words are
+   tested a word at a time against NINTH_BITS, which is four times
+   cheaper than a character at a time, and the characters past the last
+   whole word singly.  The first hit ends it.			*/
+
+needs_nine:
+	proc (p, nbits) returns (bit (1) aligned);
+
+dcl  p ptr parameter;
+dcl  nbits fixed bin (24) parameter;
+
+dcl  nfull fixed bin (24);
+dcl  nchars fixed bin (24);
+dcl  k fixed bin (24);
+dcl  based_bits bit (nbits) based (p);
+
+	if nbits <= 0 then return ("0"b);
+	if mod (nbits, 9) ^= 0 then return ("1"b);
+
+	nfull = divide (nbits, 36, 24, 0);
+	do k = 1 to nfull;
+	     if (substr (based_bits, 36 * k - 35, 36) & NINTH_BITS) ^= "0"b
+	     then return ("1"b);
+	end;
+
+	nchars = divide (nbits, 9, 24, 0);
+	do k = 4 * nfull + 1 to nchars;
+	     if substr (based_bits, 9 * k - 8, 1) ^= "0"b
+	     then return ("1"b);
+	end;
+
+	return ("0"b);
+
+     end needs_nine;
 
 groups_are_whole:
 	proc returns (bit (1) aligned);
@@ -440,10 +600,17 @@ dcl  cd fixed bin (35) parameter;
 
    Under BYTE8 the caller's characters are copied into the buffer untouched,
    as many at a time as will fit, and the ninth bits are dealt with in
-   compress, a whole word at a time.  Under DENSE9 the input has to be
-   repacked, so the octets go in one at a time, but that path runs over
-   native binary rather than over transferred files and is the rarer of the
-   two.								*/
+   compress, a whole word at a time.  Under DENSE9 and PACKED9 the input has
+   to be repacked, so the octets go in one at a time, but that path runs
+   over native binary rather than over transferred files and is the rarer of
+   the two.
+
+   PACKED9 differs from DENSE9 only in leaving off the fill of the last
+   group, so noctets is the whole difference and nthis is 9 for every group
+   but that one.  A chunk whose bit count is not a multiple of 72 is the
+   only one that can be short, and $sha256_add and groups_are_whole both
+   require such a chunk to be the last, so the shortening is applied where
+   it belongs.							*/
 
 absorb:	proc (p, nbits);
 
@@ -452,6 +619,8 @@ dcl  nbits fixed bin (24) parameter;
 
 dcl  nchars fixed bin (24);
 dcl  ngroups fixed bin (24);
+dcl  noctets fixed bin (24);			/* octets this chunk yields */
+dcl  nthis fixed bin;				/* octets of this group wanted */
 dcl  navail fixed bin;
 dcl (i, k, n) fixed bin (24);
 dcl  j fixed bin;
@@ -483,18 +652,23 @@ dcl  based_bits bit (nbits) based (p);
 	     end;
 	end;
 
-	else do;					/* SHA_PACK_DENSE9 */
+	else do;					/* DENSE9 or PACKED9 */
 	     ngroups = divide (nbits + 71, 72, 24, 0);
+	     if sp -> sha256_state.mode = SHA_PACK_DENSE9
+	     then noctets = 9 * ngroups;
+	     else noctets =
+		  divide (9 * divide (nbits + 8, 9, 24, 0) + 7, 8, 24, 0);
 	     do i = 1 to ngroups;
 		group = "0"b;			/* zero fill a short group */
 		navail = min (72, nbits - (i - 1) * 72);
 		substr (group, 1, navail) =
 		     substr (based_bits, (i - 1) * 72 + 1, navail);
-		do j = 1 to 9;
+		nthis = min (9, noctets - 9 * (i - 1));
+		do j = 1 to nthis;
 		     call put_octet (substr (group, 8 * j - 7, 8));
 		end;
 		sp -> sha256_state.octet_count =
-		     sp -> sha256_state.octet_count + 9;
+		     sp -> sha256_state.octet_count + nthis;
 	     end;
 	end;
 

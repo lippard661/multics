@@ -2,6 +2,9 @@
 /****^  HISTORY COMMENTS:
   1) change(2026-09-22,Lippard), approve(2026-09-22,036):
      Written.
+  2) change(2026-12-07,Lippard), approve(2026-12-07,AML):
+     Read a -packed9 BITCOUNT header, the same packing padded to an
+     octet rather than to 72 bits.
                                                    END HISTORY COMMENTS */
 
 /* decode_base64  input_file  output_file
@@ -13,24 +16,36 @@
  * harmless -- the decoded file matches the original byte for
  * byte (for ordinary 7-bit text).
  *
- * A transcription made with encode_base64 -dense9 begins with a
- * header line
+ * A transcription made with encode_base64 -dense9 or -packed9
+ * begins with a header line
  *
  *    -dense9 BITCOUNT
+ *    -packed9 BITCOUNT
  *
- * and the octets it holds are the dense derivation, two words to
- * nine octets.  This command reads that line, converts the octets
- * back with convert_dense9_$unpack, and gives the output segment
- * the bit count the header states, so the result is the original
- * storage bit for bit.  No control argument is needed: a
- * transcription with no such line is decoded as before, one octet
- * to the low eight bits of one character.
+ * and the octets it holds are that derivation, two words to nine
+ * octets, differing only in whether the last group carries its
+ * fill.  This command reads the line, converts the octets back
+ * with convert_dense9_$unpack or convert_packed9_$unpack9, and
+ * gives the output segment the bit count the header states, so
+ * the result is the original storage bit for bit.  No control
+ * argument is needed: a transcription with no such line is
+ * decoded as before, one octet to the low eight bits of one
+ * character.
+ *
+ * The bit count is required on either line, and not deduced from
+ * the octets even under packed9, where a length does give back a
+ * character count.  It is the only check on the length of what
+ * arrives: the -sha256 line catches damaged octets but says
+ * nothing about a wrong length, and without the count every octet
+ * count is self-consistent under packed9, so a body truncated at
+ * a quartet boundary would decode to a short segment in silence.
+ * A bare -packed9 with no count is refused.
  *
  * Line width is kept under 72 columns for the card reader.
  *
  * Written 22 September 2026 by Claude Opus 4.8 at the direction
- * of Jim Lippard.  -dense9 added 24 September 2026 by Claude Opus
- * 5.0 at the same direction.
+ * of Jim Lippard.  -dense9 added 24 September 2026 and -packed9
+ * 7 December 2026 by Claude Opus 5.0 at the same direction.
  */
 
 decode_base64:
@@ -54,6 +69,8 @@ decode_base64:
                             fixed bin(35));
    dcl expand_pathname_ entry (char(*), char(*), char(*),
                                fixed bin(35));
+   dcl convert_packed9_$unpack9 entry (ptr, fixed bin(24), ptr,
+      fixed bin(24), fixed bin(35));
    dcl convert_dense9_$unpack entry (ptr, fixed bin(24), ptr,
                                      fixed bin(24), fixed bin(35));
    dcl cv_dec_check_ entry (char(*), fixed bin(35))
@@ -96,7 +113,7 @@ decode_base64:
    dcl sp (0:3) bit (1);
    dcl ALPHA char (64);
 
-   dcl dense9    bit (1);
+   dcl deriv     fixed bin;		/* a SHA_PACK_ value */
    dcl hdr       char (96);
    dcl hdr_len   fixed bin (21);
    dcl nhdr      fixed bin;
@@ -196,7 +213,7 @@ next_arg:
     *      recognized are ignored, so a later version may add
     *      fields without breaking this one.
     */
-   dense9      = "0"b;
+   deriv       = SHA_PACK_BYTE8;
    hdr_bits    = 0;
    done_bits   = 0;
    obuf_len    = 0;
@@ -245,7 +262,7 @@ hdr_done:
    digest has to be accumulated as they go past.  Under byte8 they
    all end up in the output segment and can be hashed at the end. */
 
-   if want_digest & dense9 then do;
+   if want_digest & deriv ^= SHA_PACK_BYTE8 then do;
       call secure_hash_$sha256_init (addr (hstate), SHA_PACK_BYTE8, code);
       if code ^= 0 then do;
          call com_err_ (code, "decode_base64",
@@ -282,7 +299,7 @@ hdr_done:
          "Warning: ^d leftover base64 characters ignored.",
          scount);
 
-   if dense9 then do;
+   if deriv ^= SHA_PACK_BYTE8 then do;
       call flush_octets;
       if done_bits ^= hdr_bits then
          call com_err_ (0, "decode_base64",
@@ -305,6 +322,33 @@ cleanup:
    return;
 
 
+/* ---- The bit count on a derivation line, from character at.  The
+ *      line is -dense9 or -packed9 followed by one space and a
+ *      decimal integer; nothing else may follow it.
+ */
+read_count:
+   proc (at);
+   dcl at  fixed bin parameter;
+   dcl cd  fixed bin (35);
+   dcl val fixed bin (35);
+
+   val = cv_dec_check_ (rtrim (substr (hdr, at, hdr_len - at + 1)), cd);
+   if cd ^= 0 then do;
+      call com_err_ (0, "decode_base64",
+         "The bit count in the header is not a decimal^/integer:  ^a",
+         substr (hdr, 1, hdr_len));
+      go to cleanup;
+   end;
+   if val < 0 | val > OUT_MAX * 9 then do;
+      call com_err_ (0, "decode_base64",
+         "The header says ^d bits, which will not fit in^/one segment.",
+         val);
+      go to cleanup;
+   end;
+   hdr_bits = val;
+   end read_count;
+
+
 /* ---- One header line.  A carriage return at the end is called
  *      out by name, since a transcription that has been through a
  *      system that ends lines with CR LF would otherwise fail
@@ -312,8 +356,6 @@ cleanup:
  */
 parse_hdr:
    proc;
-   dcl cd  fixed bin (35);
-   dcl val fixed bin (35);
 
    if hdr_len > 0 then
       if rank (substr (hdr, hdr_len, 1)) = 13 then do;
@@ -326,27 +368,21 @@ parse_hdr:
    if nhdr = 1 then do;                 /* the derivation */
       if hdr_len = 6 then
          if substr (hdr, 1, 6) = "-byte8" then do;
-            dense9 = "0"b;
+            deriv = SHA_PACK_BYTE8;
+            got_deriv = "1"b;
+            return;
+         end;
+      if hdr_len > 9 then
+         if substr (hdr, 1, 9) = "-packed9 " then do;
+            call read_count (10);
+            deriv = SHA_PACK_PACKED9;
             got_deriv = "1"b;
             return;
          end;
       if hdr_len > 8 then
          if substr (hdr, 1, 8) = "-dense9 " then do;
-            val = cv_dec_check_ (rtrim (substr (hdr, 9, hdr_len - 8)), cd);
-            if cd ^= 0 then do;
-               call com_err_ (0, "decode_base64",
-                  "The bit count in the header is not a decimal^/integer:  ^a",
-                  substr (hdr, 1, hdr_len));
-               go to cleanup;
-            end;
-            if val < 0 | val > OUT_MAX * 9 then do;
-               call com_err_ (0, "decode_base64",
-                  "The header says ^d bits, which will not fit in^/one segment.",
-                  val);
-               go to cleanup;
-            end;
-            hdr_bits = val;
-            dense9 = "1"b;
+            call read_count (9);
+            deriv = SHA_PACK_DENSE9;
             got_deriv = "1"b;
             return;
          end;
@@ -354,7 +390,6 @@ parse_hdr:
          "Unrecognized header line:  ^a", substr (hdr, 1, hdr_len));
       go to cleanup;
    end;
-
    /* ---- Later lines.  -sha256 is the only one defined; anything
     *      else is ignored on purpose.
     */
@@ -400,7 +435,7 @@ check_digest:
    dcl got char (64);
    dcl cd  fixed bin (35);
 
-   if dense9 then
+   if deriv ^= SHA_PACK_BYTE8 then
       call secure_hash_$sha256_final (addr (hstate), dg, cd);
    else
       call secure_hash_$sha256_octets (tgt_ptr, out_len * 9,
@@ -462,7 +497,7 @@ putb:
    proc (oct);
    dcl oct fixed bin (24);
 
-   if dense9 then do;
+   if deriv ^= SHA_PACK_BYTE8 then do;
       obuf_len = obuf_len + 1;
       substr (obuf, obuf_len, 1) = byte (oct);
       if obuf_len = OBUF_MAX then call flush_octets;
@@ -485,10 +520,21 @@ putb:
  *      requires the two counts to agree, so a transcription that
  *      does not match its header is reported here rather than
  *      producing storage of the wrong length.
+ *
+ *      Under packed9 every buffer but one is the same as under
+ *      dense9, because OBUF_MAX is a whole number of groups and a
+ *      whole group carries no fill.  The exception is the buffer
+ *      holding the end of the body, which is short by the fill
+ *      the producer left off, and it is recognized by its octets
+ *      not being whole groups or by there being no more bits
+ *      beyond them.  That one goes to $unpack9, which supplies
+ *      the fill as the zeros it always is and checks the octet
+ *      count against the other formula.
  */
 flush_octets:
    proc;
    dcl bits  fixed bin (24);
+   dcl tail  bit (1);
    dcl fcode fixed bin (35);
 
    if obuf_len = 0 then return;
@@ -498,9 +544,21 @@ flush_octets:
          obuf_len * 9, fcode);
 
    bits = divide (obuf_len, 9, 24, 0) * 72;
-   if bits > hdr_bits - done_bits then bits = hdr_bits - done_bits;
-   call convert_dense9_$unpack (addr (obuf), obuf_len,
-      addrel (tgt_ptr, divide (done_bits, 36, 24, 0)), bits, fcode);
+   tail = "0"b;
+   if deriv = SHA_PACK_PACKED9 then
+      if mod (obuf_len, 9) ^= 0 | hdr_bits - done_bits <= bits then
+         tail = "1"b;
+
+   if tail then do;
+      bits = hdr_bits - done_bits;
+      call convert_packed9_$unpack9 (addr (obuf), obuf_len,
+         addrel (tgt_ptr, divide (done_bits, 36, 24, 0)), bits, fcode);
+   end;
+   else do;
+      if bits > hdr_bits - done_bits then bits = hdr_bits - done_bits;
+      call convert_dense9_$unpack (addr (obuf), obuf_len,
+         addrel (tgt_ptr, divide (done_bits, 36, 24, 0)), bits, fcode);
+   end;
    if fcode ^= 0 then do;
       call com_err_ (fcode, "decode_base64",
          "Converting the octets that follow bit ^d.  The^/transcription does not agree with the bit count in its^/header.",

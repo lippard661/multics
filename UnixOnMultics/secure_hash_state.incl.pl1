@@ -4,6 +4,10 @@
 /****^  HISTORY COMMENTS:
   1) change(2026-09-22,Lippard), approve(2026-09-22,AML035):
      Written.
+  2) change(2026-12-07,Lippard), approve(2026-12-07,AML):
+     Add SHA_PACK_PACKED9, the DENSE9 packing padded to an octet
+     rather than to 72 bits.  The structure is unchanged, so the
+     version is not bumped.
                                                    END HISTORY COMMENTS */
 
 /* State for the incremental entries of secure_hash_.  The structure is of
@@ -29,7 +33,7 @@ dcl 1 sha256_state aligned based (sha256_state_ptr),
       2 mode fixed bin,				/* SHA_PACK_ value, below */
       2 flags,
         3 high_bits_seen bit (1) unaligned,	/* ON: a 9th bit was nonzero */
-        3 tail_seen bit (1) unaligned,		/* ON: short DENSE9 group taken */
+        3 tail_seen bit (1) unaligned,		/* ON: short 9-bit group taken */
         3 mbz bit (34) unaligned,
       2 octet_count fixed bin (71),		/* octets absorbed so far */
       2 buf_len fixed bin,			/* octets held in buffer, 0..63 */
@@ -47,10 +51,20 @@ dcl  SHA256_STATE_VERSION_2 char (8) int static options (constant)
 /* Octet derivation.  SHA-256 is defined on octets; a Multics segment is
    36-bit words of four 9-bit bytes, so the caller must say which octet
    stream is to be hashed.  See the documentation for the interchange
-   consequences of each.							*/
+   consequences of each.
+
+   DENSE9 and PACKED9 are the same packing in the same order and differ
+   only in what pads the end: DENSE9 pads the storage to a multiple of 72
+   bits and PACKED9 only to an octet.  They give the same digest whenever
+   the bit count is a multiple of 72 and different ones otherwise.  The
+   values are not to be renumbered: a mode is held in the state structure
+   above, and the entries that take one refuse a value they do not know.
+   PACKED9 is unrelated to the derivation numbering of the gzip MU
+   subfield, which starts at zero.				*/
 
 dcl (SHA_PACK_BYTE8 init (1),			/* low 8 bits of each 9-bit byte */
-     SHA_PACK_DENSE9 init (2)			/* 2 words -> 9 octets, lossless */
+     SHA_PACK_DENSE9 init (2),			/* 2 words -> 9 octets, lossless */
+     SHA_PACK_PACKED9 init (3)			/* the same, padded to an octet */
      ) fixed bin int static options (constant);
 
 /* END INCLUDE FILE ... secure_hash_state.incl.pl1 */

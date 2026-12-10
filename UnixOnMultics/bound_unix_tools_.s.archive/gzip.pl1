@@ -5,6 +5,10 @@
   2) change(2026-10-06,Lippard), approve(2026-10-06,AML):
      Fix history comment to note addition of overwrite protection
      and -force.
+  3) change(2026-12-07,Lippard), approve(2026-12-07,AML):
+     Add dynamic Huffman blocks, lazy matching, and the UNPACKED16 and
+     PACKED9 octet derivations (-unpacked16, -packed9).  Neither is
+     chosen automatically.  See the notes below.
                                                    END HISTORY COMMENTS */
 
 /* *********************************************************
@@ -26,38 +30,75 @@
    Octet derivation.  SHA-256 has the same problem and solves it the same
    way; see secure_hash_.info.  What is new here is that the choice can be
    made automatically, because the container records it and gunzip restores
-   whichever was used.  BYTE8 is chosen when no ninth bit is set and the bit
-   count is a multiple of nine, since it then loses nothing; DENSE9
-   otherwise.
+   whichever was used.  Four derivations exist:
 
-   That is worth doing rather than defaulting, because the derivation
-   dominates the compression ratio.  A repeated string of characters
-   beginning at character p lands at bit 9p of the DENSE9 octets, so two
-   occurrences are only aligned when their positions differ by a multiple of
-   eight characters and seven matches in eight are invisible to the
-   compressor.  Measured on text, DENSE9 compresses about seven times worse
-   than BYTE8.  An archive of source is ASCII with its ninth bits zero and
-   its bit count a multiple of 36, so it is compressed BYTE8 and gets the
-   good ratio; only a bound archive needs DENSE9.
+   BYTE8	  one octet to a character, its low eight bits.
+   DENSE9	  eight characters to nine octets, losing nothing, the
+		  storage padded to a multiple of 72 bits.
+   PACKED9	  the same bits padded to an octet instead, so it is the
+		  DENSE9 octets with the fill of the last group dropped.
+   UNPACKED16	  each character in two octets, most significant first, so
+		  the first of every pair is zero or one.  Lossless, and
+		  twice the octets.
 
-   The bit count travels in the stored file name, as ENTRYNAME.BITS.dense9,
-   because no field of the gzip format holds a bit count and the name is
-   the only header field other systems' tools propagate.  See gzip.info,
-   and see put_header for why it is not in an extra field.
+   DENSE9 and PACKED9 hold the same bits in the same order and agree octet
+   for octet whenever the bit count is a multiple of 72 -- an even word
+   count, or a character count that is a multiple of eight.  Otherwise
+   PACKED9 is shorter by the fill of the last group, which is four octets
+   for word-aligned storage and one to seven in general.  PACKED9 is what
+   the dps8m conv9 utility calls packed-9, and it has the better of the two
+   shapes: its length determines the character count, where a DENSE9 length
+   leaves 72 bit counts open.  DENSE9 is nonetheless the automatic choice,
+   because sha256 -dense9, encode_base64 and Archive::Multics are all
+   defined on it, and a recorded digest cannot be recomputed.  See
+   gzip.info.
 
-   Blocks.  Only stored and fixed-Huffman blocks are produced.  Dynamic
-   Huffman would compress perhaps a fifth better; it needs the canonical
-   code construction and the code-length alphabet, and can be added later
-   without changing the format or gunzip.  Matches are found greedily rather
-   than lazily, which costs a few per cent more.  If the fixed-Huffman
-   stream comes out no smaller than the input, the whole thing is emitted
-   again as stored blocks, so the output never grows by more than five
-   octets per 65535.
+   The derivation matters because it decides what the match finder can see.
+   A repeated string beginning at character p lands at bit 9p of the DENSE9
+   octets, so two occurrences only align when their positions differ by a
+   multiple of eight characters and seven matches in eight are invisible.
+   UNPACKED16 spends an octet to keep every character on an octet boundary,
+   so every repeat stays visible; it pays for that with half the window,
+   32768 octets covering 16384 characters rather than 29127.
+
+   How much that buys depends entirely on the data, and the honest range is
+   wide.  Measured with one encoder on both sides: on text forced through
+   the two forms, UNPACKED16 beats DENSE9 by about 38 per cent; on a bound
+   object archive, by about 5.  A bound segment falls between the two in
+   proportion to how much ASCII its definitions section carries.  BYTE8
+   still beats both on text by a wide margin, which is why automatic mode
+   prefers it, and UNPACKED16 is never chosen automatically for a reason
+   that has nothing to do with ratio: the gunzip that ships with MR12.9
+   neither knows the form nor refuses it.  It would take the stored name
+   ENTRYNAME.BITS.unpacked16 for a name it does not recognise, fall through
+   to its last rule, and write a segment twice the right length with every
+   other character a zero or a one, reporting nothing.  Until a gunzip that
+   knows the form is installed everywhere a file might travel, UNPACKED16
+   has to be asked for.  Making it the automatic choice for 9-bit data is
+   then the one line marked AUTOMATIC CHOICE below.
+
+   The derivation and the bit count travel in the stored file name, as
+   ENTRYNAME.BITS.dense9, .packed9 or .unpacked16, because no field of the
+   gzip format holds a bit count and the name is the only header field
+   other systems' tools propagate.  See gzip.info, and see put_header for
+   why it is not in an extra field.
+
+   Blocks.  All three block types of RFC 1951 are produced.  Symbols are
+   gathered a block at a time rather than coded where they are found, so
+   that a Huffman table can be fitted to the frequencies the block turned
+   out to have; each block is then sent dynamic or fixed, whichever counts
+   fewer bits, and if the whole coded stream comes out no smaller than the
+   input it is emitted again as stored blocks, so the output never grows by
+   more than five octets per 65535.  Measured against GNU gzip -9 on the
+   same DENSE9 octets of >sss>bound_video_, fixed-Huffman coding cost 13.2
+   per cent, of which lazy matching recovered 4.8 and dynamic Huffman the
+   remaining 8.2.  gunzip needed no change for any of it: it has decoded
+   all three block types from the start.
 
    Speed.  The search follows at most CHAIN hash-chain entries per position.
    Measured on text, a limit of 4 gives 16.6 per cent, 32 gives 15.4, and
    256 gives 15.2, so the default is 32: past that the search costs eight
-   times as much for one per cent.  -level sets it.			*/
+   times as much for one per cent.  -level sets it, and LAZY with it.	*/
 
 /* format: style2 */
 
@@ -81,6 +122,8 @@ dcl  get_temp_segments_ entry (char (*), (*) ptr, fixed bin (35));
 dcl  release_temp_segments_ entry (char (*), (*) ptr, fixed bin (35));
 dcl  convert_dense9_$pack entry (ptr, fixed bin (24), ptr, fixed bin (24),
 	fixed bin (24), fixed bin (35));
+dcl  convert_packed9_$pack9 entry (ptr, fixed bin (24), ptr,
+	fixed bin (24), fixed bin (24), fixed bin (35));
 dcl  com_err_ entry () options (variable);
 dcl  ioa_$rsnnl entry () options (variable);
 dcl  command_query_$yes_no entry () options (variable);
@@ -115,7 +158,48 @@ dcl  RW_ACCESS fixed bin (5) int static options (constant) init (01010b);
 
 dcl  CHAIN (9) fixed bin int static options (constant)
 	init (2, 4, 8, 16, 32, 64, 128, 256, 512);
+
+/* How long a match has to be before it is taken as it stands rather than
+   looking one character further; see the lazy matching note in deflate.
+   MINM at the low levels means every match is taken at once, which is the
+   greedy search this program had before.			*/
+
+dcl  LAZY (9) fixed bin int static options (constant)
+	init (3, 3, 3, 4, 16, 16, 32, 128, 258);
 dcl  DEFAULT_LEVEL fixed bin int static options (constant) init (5);
+
+/* The Huffman alphabets of RFC 1951: 286 literal and length codes, 30
+   distance codes, 19 code-length codes.  A literal or distance code may
+   not exceed fifteen bits, a code-length code seven.		*/
+
+dcl  NLIT fixed bin int static options (constant) init (286);
+dcl  NDST fixed bin int static options (constant) init (30);
+dcl  NCLEN fixed bin int static options (constant) init (19);
+dcl  MAXBITS fixed bin int static options (constant) init (15);
+dcl  MAXBITS_C fixed bin int static options (constant) init (7);
+dcl  NODES fixed bin int static options (constant) init (575);
+
+/* Symbols to a block.  Smaller blocks fit their trees to the data more
+   closely and pay for more tree headers: measured over source and an
+   archive, 2048 was 0.46 per cent better than 32768, which is not worth
+   building eight times as many trees on this machine.  zlib uses the
+   same figure.							*/
+
+dcl  BLK_SYMS fixed bin (24) int static options (constant) init (16384);
+
+/* The order the code-length code lengths are sent in, RFC 1951 3.2.7. */
+
+dcl  CLEN_ORDER (0:18) fixed bin int static options (constant)
+	init (16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14,
+	1, 15);
+
+/* The octet derivations.  These are the values the MU subfield carries, so
+   they are not to be renumbered.				*/
+
+dcl  D_BYTE8 fixed bin int static options (constant) init (0);
+dcl  D_DENSE9 fixed bin int static options (constant) init (1);
+dcl  D_UNPACKED16 fixed bin int static options (constant) init (2);
+dcl  D_PACKED9 fixed bin int static options (constant) init (3);
 
 dcl  AND bit (4) aligned int static options (constant) init ("0001"b);
 dcl  AND_NOT bit (4) aligned int static options (constant) init ("0010"b);
@@ -158,6 +242,7 @@ dcl (in_ent, out_ent) char (32);
 dcl (in_ptr, out_ptr) ptr;
 dcl  in_bits fixed bin (24);
 dcl  in_len fixed bin (24);				/* whole characters */
+dcl  in_len_up fixed bin (24);			/* and the partial one */
 dcl  in_words fixed bin (24);
 dcl  nfull fixed bin (24);				/* whole words */
 dcl  out_len fixed bin (24);				/* octets written */
@@ -169,16 +254,66 @@ dcl  code fixed bin (35);
 dcl (nargs, argno, npaths, level) fixed bin;
 dcl  skip_next bit (1) aligned;
 dcl  force_sw bit (1) aligned;
-dcl  dense9 bit (1) aligned;
+dcl  deriv fixed bin;				/* one of D_BYTE8 etc. */
 dcl  auto_sw bit (1) aligned;
 dcl  high_bit bit (1) aligned;
 dcl  chain fixed bin;
+dcl  lazy fixed bin;
 
-dcl  tsp (3) ptr;
+dcl  tsp (4) ptr;
 dcl  octp ptr;					/* -> the octet form */
 dcl  strmp ptr;					/* -> the bit stream */
 dcl  headp ptr;
 dcl  prevp ptr;
+dcl  symvp ptr;					/* -> the block's symbols */
+dcl  symdp ptr;
+
+/* The block being built.  sym_d is zero for a literal, in which case
+   sym_v holds the character; otherwise sym_v is the match length and
+   sym_d the distance.						*/
+
+dcl  nsym fixed bin (24);
+
+/* The three Huffman tables of a dynamic block, and the frequencies they
+   are built from.						*/
+
+dcl  litf (0:285) fixed bin (24);
+dcl  dstf (0:29) fixed bin (24);
+dcl  clnf (0:18) fixed bin (24);
+dcl  litl (0:285) fixed bin;
+dcl  dstl (0:29) fixed bin;
+dcl  clnl (0:18) fixed bin;
+dcl  litc (0:285) fixed bin (24);
+dcl  dstc (0:29) fixed bin (24);
+dcl  clnc (0:18) fixed bin (24);
+
+/* One alphabet at a time passes through this workspace, rather than
+   giving build_lengths and canon array parameters of three shapes.	*/
+
+dcl  wf (0:319) fixed bin (24);			/* frequencies in */
+dcl  wl (0:319) fixed bin;				/* lengths out */
+dcl  wc (0:319) fixed bin (24);			/* codes out */
+dcl  nw fixed bin;					/* symbols in it */
+dcl  mb fixed bin;					/* its length limit */
+
+/* The tree under construction: leaves 0 to nw-1, parents after them. */
+
+dcl  tf (0:NODES) fixed bin (24);			/* node frequency */
+dcl  tl (0:NODES) fixed bin;				/* left child, -1 if leaf */
+dcl  tr (0:NODES) fixed bin;				/* right child */
+dcl  td (0:NODES) fixed bin;				/* depth from the root */
+dcl  ta (0:NODES) bit (1) aligned;			/* still to be merged */
+
+/* The code lengths of both tables, end to end, and their run-length
+   encoding.  Each entry of the encoding covers at least one length, so
+   there can be no more entries than lengths.			*/
+
+dcl  comb (0:319) fixed bin;
+dcl  ncomb fixed bin;
+dcl  rl_sym (320) fixed bin;
+dcl  rl_val (320) fixed bin (24);			/* put_lsb takes it as it is */
+dcl  rl_bits (320) fixed bin;
+dcl  nrl fixed bin;
 
 dcl  noct fixed bin (24);				/* octets to compress */
 dcl  bp fixed bin (24);				/* bits in the stream */
@@ -199,12 +334,15 @@ dcl  CRCTAB (0:255) bit (32) aligned;
 /* Based */
 
 dcl  in_buf char (in_len) based (in_ptr);
+dcl  in_buf_up char (in_len_up) based (in_ptr);
 dcl  in_word (in_words) bit (36) aligned based (in_ptr);
 dcl  oct char (noct) based (octp);
 dcl  oct_word (in_words) bit (36) aligned based (octp);
 dcl  strm bit (STRM_BITS) aligned based (strmp);
 dcl  head (0:32767) fixed bin (24) based (headp);
 dcl  prev (0:32767) fixed bin (24) based (prevp);
+dcl  sym_v (BLK_SYMS) fixed bin (24) based (symvp);
+dcl  sym_d (BLK_SYMS) fixed bin (24) based (symdp);
 dcl  out_seg char (OUT_MAX) based (out_ptr);
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
@@ -215,7 +353,7 @@ dcl  out_seg char (OUT_MAX) based (out_ptr);
 	npaths = 0;
 	level = DEFAULT_LEVEL;
 	auto_sw = "1"b;
-	dense9 = "0"b;
+	deriv = D_BYTE8;
 	skip_next = "0"b;
 	force_sw = "0"b;
 
@@ -234,12 +372,22 @@ dcl  out_seg char (OUT_MAX) based (out_ptr);
 		     if arg = "-byte8" | arg = "-b8"
 		     then do;
 			auto_sw = "0"b;
-			dense9 = "0"b;
+			deriv = D_BYTE8;
 		     end;
 		     else if arg = "-dense9" | arg = "-d9"
 		     then do;
 			auto_sw = "0"b;
-			dense9 = "1"b;
+			deriv = D_DENSE9;
+		     end;
+		     else if arg = "-packed9" | arg = "-p9"
+		     then do;
+			auto_sw = "0"b;
+			deriv = D_PACKED9;
+		     end;
+		     else if arg = "-unpacked16" | arg = "-u16"
+		     then do;
+			auto_sw = "0"b;
+			deriv = D_UNPACKED16;
 		     end;
 		     else if arg = "-force" | arg = "-fc"
 		     then force_sw = "1"b;
@@ -281,7 +429,7 @@ next_arg:
 	if npaths = 0 | npaths > 2
 	then do;
 	     call com_err_ (0, ME,
-		"Usage:  gzip input_file {output_file}^/{-byte8 | -dense9} {-level N}");
+		"Usage:  gzip input_file {output_file}^/{-byte8 | -dense9 | -packed9 | -unpacked16} {-level N} {-force}");
 	     return;
 	end;
 
@@ -304,6 +452,7 @@ next_arg:
 	if ^force_sw then call confirm_overwrite;
 
 	chain = CHAIN (level);
+	lazy = LAZY (level);
 
 	call hcs_$initiate_count (in_dir, in_ent, "", in_bits, 0, in_ptr, code);
 	if in_ptr = null ()
@@ -313,6 +462,7 @@ next_arg:
 	     return;
 	end;
 	in_len = divide (in_bits, 9, 24, 0);
+	in_len_up = divide (in_bits + 8, 9, 24, 0);
 	in_words = divide (in_bits + 35, 36, 24, 0);
 
 /* The modification time.  A directory date is the clock with its low
@@ -350,21 +500,33 @@ next_arg:
 	end;
 
 	if auto_sw
-	then dense9 = high_bit | (mod (in_bits, 9) ^= 0);
-	else if ^dense9
+	then do;
+	     if high_bit | (mod (in_bits, 9) ^= 0)
+	     then deriv = D_DENSE9;			/* AUTOMATIC CHOICE */
+	     else deriv = D_BYTE8;
+	end;
+	else if deriv = D_BYTE8
 	then do;
 	     if high_bit
 	     then call com_err_ (0, ME,
-		     "Warning: ^a has a ninth bit set;^/only the low eight bits of each byte are compressed.^/Use -dense9 to keep them.",
+		     "Warning: ^a has a ninth bit set;^/only the low eight bits of each byte are compressed.^/Use -dense9 or -unpacked16 to keep them.",
 		     rtrim (in_ent));
 	     if mod (in_bits, 9) ^= 0
 	     then call com_err_ (0, ME,
-		     "Warning: the bit count of ^a^/is not a multiple of nine, so its last ^d bit^[s^;^] are^/not compressed.  Use -dense9 to keep them.",
+		     "Warning: the bit count of ^a^/is not a multiple of nine, so its last ^d bit^[s^;^] are^/not compressed.  Use -dense9 or -unpacked16 to keep them.",
 		     rtrim (in_ent), mod (in_bits, 9), (mod (in_bits, 9) ^= 1));
 	end;
 
-	if dense9
+/* UNPACKED16 carries a partial trailing character as a whole pair, as
+   DENSE9 carries it inside a whole group of 72 bits.  The bits past the
+   bit count are zero going out and discarded coming back.	*/
+
+	if deriv = D_DENSE9
 	then noct = 9 * divide (in_bits + 71, 72, 24, 0);
+	else if deriv = D_PACKED9
+	then noct = divide (9 * in_len_up + 7, 8, 24, 0);
+	else if deriv = D_UNPACKED16
+	then noct = 2 * in_len_up;
 	else noct = in_len;
 
 	if noct > MAX_OCT
@@ -372,6 +534,10 @@ next_arg:
 	     call com_err_ (error_table_$bad_arg, ME,
 		"^a is too large:  ^d octets to compress, and the limit^/is ^d.  See gzip.info.",
 		rtrim (in_ent), noct, MAX_OCT);
+	     if deriv = D_UNPACKED16
+	     then call com_err_ (0, ME,
+		     "UNPACKED16 spends two octets a character, so it reaches^/only ^d characters where DENSE9 reaches ^d.",
+		     divide (MAX_OCT, 2, 24, 0), divide (8 * MAX_OCT, 9, 24, 0));
 	     goto cleanup;
 	end;
 
@@ -385,20 +551,52 @@ next_arg:
 	strmp = tsp (2);
 	headp = tsp (3);
 	prevp = addrel (tsp (3), HSIZE);
+	symvp = tsp (4);
+	symdp = addrel (tsp (4), BLK_SYMS);
 
 	call build_tables;
 
 /* Derive the octets. */
 
-	if dense9
+/* DENSE9 and PACKED9 are the same packing under two paddings, and the
+   subroutine does both, so neither the fill nor the count is worked out
+   again here.  The count it returns is compared against the one computed
+   above, since the two have to be the same rule and a disagreement would
+   otherwise show up as a damaged file somewhere else.		*/
+
+	if deriv = D_DENSE9 | deriv = D_PACKED9
 	then do;
-	     call convert_dense9_$pack (in_ptr, in_bits, octp, MAX_OCT, t, code);
+	     if deriv = D_DENSE9
+	     then call convert_dense9_$pack (in_ptr, in_bits, octp, MAX_OCT,
+		     t, code);
+	     else call convert_packed9_$pack9 (in_ptr, in_bits, octp, MAX_OCT,
+		     t, code);
 	     if code ^= 0
 	     then do;
 		call com_err_ (code, ME, "Packing ^a.", rtrim (in_ent));
 		goto cleanup;
 	     end;
+	     if t ^= noct
+	     then do;
+		call com_err_ (error_table_$bad_arg, ME,
+		     "Packing ^a gave ^d octets where ^d were expected.",
+		     rtrim (in_ent), t, noct);
+		goto cleanup;
+	     end;
 	end;
+
+/* UNPACKED16: the ninth bit of each character to one octet and the low
+   eight to the next, most significant first, so the first of every pair
+   is zero or one.  The last character may be the partial one past the bit
+   count, whose bits beyond it are zero.			*/
+
+	else if deriv = D_UNPACKED16
+	then do k = 1 to in_len_up;
+	     t = rank (substr (in_buf_up, k, 1));
+	     substr (oct, 2 * k - 1, 1) = byte (divide (t, 256, 9, 0));
+	     substr (oct, 2 * k, 1) = byte (mod (t, 256));
+	end;
+
 	else do;
 	     if in_len > 0
 	     then substr (oct, 1, in_len) = substr (in_buf, 1, in_len);
@@ -564,9 +762,15 @@ put_header:
 
 dcl  j fixed bin (21);
 
-	if dense9
+	if deriv = D_DENSE9
 	then call ioa_$rsnnl ("^a.^d.dense9", fname, fname_len, rtrim (in_ent),
 		in_bits);
+	else if deriv = D_PACKED9
+	then call ioa_$rsnnl ("^a.^d.packed9", fname, fname_len, rtrim (in_ent),
+		in_bits);
+	else if deriv = D_UNPACKED16
+	then call ioa_$rsnnl ("^a.^d.unpacked16", fname, fname_len,
+		rtrim (in_ent), in_bits);
 	else call ioa_$rsnnl ("^a", fname, fname_len, rtrim (in_ent));
 
 	call put_out (31);				/* ID1 */
@@ -673,13 +877,13 @@ deflate:
 	proc;
 
 dcl (i, j, m, h, best_len, best_dst, guard, limit, maxm) fixed bin (24);
-dcl (s, d, c, nblk) fixed bin (24);
+dcl  nblk fixed bin (24);
 dcl  w fixed bin (35);				/* for the window mask */
-dcl  nb fixed bin;
+dcl  have bit (1) aligned;			/* i - 1 is undecided */
+dcl (hold, hold_dst) fixed bin (24);		/* and this is its match */
 
 	bp = 0;
-	call put_lsb (1, 1);				/* BFINAL */
-	call put_lsb (1, 2);				/* BTYPE = fixed */
+	nsym = 0;
 
 	do h = 0 to HSIZE - 1;
 	     head (h) = 0;
@@ -688,79 +892,72 @@ dcl  nb fixed bin;
 	     prev (h) = 0;
 	end;
 
+/* Lazy matching.  A match is not emitted where it is found: the next
+   position is searched as well, and if a longer match starts there the
+   character at the first position is emitted as a literal instead and the
+   longer match taken.  So a match is held over one position, in hold and
+   hold_dst, and have says whether position i - 1 is still undecided.
+
+   A held match of lazy characters or more is taken as it stands, since
+   walking another chain to improve on a long match seldom pays.  LAZY
+   (level) sets that; at the low levels it is MINM, every match is then
+   taken where it is found, and the search is the greedy one this program
+   had before.							*/
+
 	i = 1;
+	have = "0"b;
+	hold = 0;
+	hold_dst = 0;
+
 	do while (i <= noct);
-	     best_len = 0;
-	     best_dst = 0;
-
-	     if i + MINM - 1 <= noct
-	     then do;
-		h = hash (i);
-		j = head (h);
-		guard = chain;
-		limit = i - WSIZE;
-		maxm = min (MAXM, noct - i + 1);
-
-		do while (j > 0 & j > limit & guard > 0);
-		     guard = guard - 1;
-
-/* The character one past the best match so far must agree, or this
-   candidate cannot beat it.  That rejects most of the chain cheaply.  The
-   test is only reached while best_len is short of maxm, so neither index
-   can run past the end.					*/
-
-		     if best_len = 0
-		     then call extend;
-		     else if substr (oct, j + best_len, 1)
-			= substr (oct, i + best_len, 1)
-		     then call extend;
-		     if best_len >= maxm then goto chain_done;
-		     w = j;
-		     j = prev (binary (substr (unspec (w), 22, 15), 16));
-		end;
-chain_done:
-		w = i;
-		prev (binary (substr (unspec (w), 22, 15), 16)) = head (h);
-		head (h) = i;
+	     if have & hold >= lazy
+	     then do;				/* long enough; do not look */
+		best_len = 0;
+		best_dst = 0;
 	     end;
+	     else call find_match;
+	     call insert (i);
 
-	     if best_len >= MINM
+	     if have & hold >= MINM & best_len <= hold
 	     then do;
-		s = len_code (best_len);
-		call fixed_lit (257 + s, c, nb);
-		call put_code (c, nb);
-		if LEN_EXTRA (s) > 0
-		then call put_lsb (best_len - LEN_BASE (s), LEN_EXTRA (s));
-		d = dst_code (best_dst);
-		call put_code (d, 5);
-		if DST_EXTRA (d) > 0
-		then call put_lsb (best_dst - DST_BASE (d), DST_EXTRA (d));
+		call emit_match (hold, hold_dst);
 
-/* The positions the match covered still have to enter the chains, or the
-   next match will not find them.				*/
+/* The positions the held match covered still have to enter the chains, or
+   the next match will not find them.  It began at i - 1, and i - 1 and i
+   are entered already.						*/
 
-		do m = i + 1 to i + best_len - 1;
-		     if m + MINM - 1 <= noct
-		     then do;
-			h = hash (m);
-			w = m;
-			prev (binary (substr (unspec (w), 22, 15), 16))
-			     = head (h);
-			head (h) = m;
-		     end;
+		do m = i + 1 to i + hold - 2;
+		     call insert (m);
 		end;
-		i = i + best_len;
+		i = i + hold - 1;
+		have = "0"b;
+		hold = 0;
 	     end;
 
 	     else do;
-		call fixed_lit (rank (substr (oct, i, 1)), c, nb);
-		call put_code (c, nb);
+		if have
+		then do;
+		     m = i - 1;
+		     call emit_literal (m);
+		end;
+		have = "1"b;
+		hold = best_len;
+		hold_dst = best_dst;
 		i = i + 1;
 	     end;
 	end;
 
-	call fixed_lit (256, c, nb);			/* end of block */
-	call put_code (c, nb);
+/* Whatever is still held.  A search needs MINM characters ahead of it, so
+   the last position cannot have found a match and this is a literal every
+   time; the other arm costs nothing and the match it would emit is known
+   to end inside the input.					*/
+
+	if have
+	then if hold >= MINM
+	     then call emit_match (hold, hold_dst);
+	     else call emit_literal (noct);
+
+	call flush_block ("1"b);			/* the last block */
 
 /* Stored blocks cost the input plus five octets a block.  Use them only if
    they really would be smaller, which for a very short input they are
@@ -773,6 +970,90 @@ chain_done:
 
 	call flush_stream;
 	return;
+
+/* find_match -- the longest match for position i that the chain limit
+   allows, in best_len and best_dst.  best_len is zero when there is none
+   of at least MINM.  The position is not entered in the chains here; the
+   caller does that whether it searched or not.			*/
+
+find_match:
+	proc;
+
+	best_len = 0;
+	best_dst = 0;
+	if i + MINM - 1 > noct then return;
+
+	h = hash (i);
+	j = head (h);
+	guard = chain;
+	limit = i - WSIZE;
+	maxm = min (MAXM, noct - i + 1);
+
+	do while (j > 0 & j > limit & guard > 0);
+	     guard = guard - 1;
+
+/* The character one past the best match so far must agree, or this
+   candidate cannot beat it.  That rejects most of the chain cheaply.  The
+   test is only reached while best_len is short of maxm, so neither index
+   can run past the end.					*/
+
+	     if best_len = 0
+	     then call extend;
+	     else if substr (oct, j + best_len, 1)
+		= substr (oct, i + best_len, 1)
+	     then call extend;
+	     if best_len >= maxm then return;
+	     w = j;
+	     j = prev (binary (substr (unspec (w), 22, 15), 16));
+	end;
+
+     end find_match;
+
+/* insert -- enter position p in the hash chains.  A position nearer the
+   end than MINM has no hash, a hash covering MINM characters.	*/
+
+insert:	proc (p);
+
+dcl  p fixed bin (24) parameter;
+dcl  hp fixed bin (24);
+dcl  wp fixed bin (35);
+
+	if p + MINM - 1 > noct then return;
+	hp = hash (p);
+	wp = p;
+	prev (binary (substr (unspec (wp), 22, 15), 16)) = head (hp);
+	head (hp) = p;
+
+     end insert;
+
+/* emit_match, emit_literal -- add one symbol to the block.  Nothing is
+   coded here: the block is coded when it is full, by which time its
+   symbol frequencies are known and a Huffman table can be fitted to
+   them.							*/
+
+emit_match:
+	proc (ln, ds);
+
+dcl (ln, ds) fixed bin (24) parameter;
+
+	nsym = nsym + 1;
+	sym_v (nsym) = ln;
+	sym_d (nsym) = ds;
+	if nsym >= BLK_SYMS then call flush_block ("0"b);
+
+     end emit_match;
+
+emit_literal:
+	proc (p);
+
+dcl  p fixed bin (24) parameter;
+
+	nsym = nsym + 1;
+	sym_v (nsym) = rank (substr (oct, p, 1));
+	sym_d (nsym) = 0;
+	if nsym >= BLK_SYMS then call flush_block ("0"b);
+
+     end emit_literal;
 
 /* extend -- measure the match at j against the one at i, and keep it if it
    is the longest yet.						*/
@@ -891,6 +1172,465 @@ dcl  s fixed bin;
 	return (0);
 
      end dst_code;
+
+/* fixed_len -- how many bits the fixed table spends on one literal or
+   length symbol, for costing a block without building its codes.	*/
+
+fixed_len:
+	proc (sym) returns (fixed bin);
+
+dcl  sym fixed bin parameter;
+
+	if sym < 144 then return (8);
+	else if sym < 256 then return (9);
+	else if sym < 280 then return (7);
+	else return (8);
+
+     end fixed_len;
+
+/* build_lengths -- Huffman code lengths in wl for the frequencies in wf,
+   over nw symbols, none longer than mb bits.
+
+   Two symbols are forced to carry a frequency where fewer than two have
+   one, so the tree is always complete.  An empty tree cannot be sent at
+   all, and the one-code distance tree that RFC 1951 does allow is not
+   worth a special case.
+
+   The two least frequent live nodes are found by scanning rather than
+   from a heap.  That is quadratic in the alphabet, but the alphabet is
+   286 at the largest and the match search costs far more: about 165,000
+   comparisons a block against tens of millions for the search.
+
+   A code longer than mb is cured by halving every frequency and building
+   again, which is cruder than the redistribution zlib does.  Measured on
+   a Fibonacci frequency profile built to provoke it, that costs four per
+   cent; on real data it does not arise at all, no literal or distance
+   tree over the segments tested having reached fifteen bits.  Frequencies
+   floor at one, so the frequencies flatten and the loop must end.	*/
+
+build_lengths:
+	proc;
+
+dcl (k, nz, pass, deep) fixed bin;
+
+	nz = 0;
+	do k = 0 to nw - 1;
+	     if wf (k) > 0 then nz = nz + 1;
+	end;
+	if nz = 0
+	then do;
+	     wf (0) = 1;
+	     wf (1) = 1;
+	end;
+	else if nz = 1
+	then if wf (0) > 0 then wf (1) = 1;
+	     else wf (0) = 1;
+
+	do pass = 1 to 20;
+	     call one_tree;
+	     deep = 0;
+	     do k = 0 to nw - 1;
+		if wl (k) > deep then deep = wl (k);
+	     end;
+	     if deep <= mb then return;
+	     do k = 0 to nw - 1;
+		if wf (k) > 1 then wf (k) = divide (wf (k), 2, 24, 0);
+	     end;
+	end;
+
+/* one_tree -- the Huffman tree for wf, leaving its depths in wl. */
+
+one_tree:
+	proc;
+
+dcl (k, a, b, nn, live) fixed bin;
+
+	nn = nw;
+	live = 0;
+	do k = 0 to nw - 1;
+	     tf (k) = wf (k);
+	     tl (k) = -1;
+	     tr (k) = -1;
+	     ta (k) = (wf (k) > 0);
+	     if ta (k) then live = live + 1;
+	end;
+
+	do while (live > 1);
+	     a = -1;
+	     b = -1;
+	     do k = 0 to nn - 1;
+		if ta (k)
+		then do;
+		     if a < 0
+		     then do;
+			b = a;
+			a = k;
+		     end;
+		     else if tf (k) < tf (a)
+		     then do;
+			b = a;
+			a = k;
+		     end;
+		     else if b < 0 then b = k;
+		     else if tf (k) < tf (b) then b = k;
+		end;
+	     end;
+
+	     tf (nn) = tf (a) + tf (b);
+	     tl (nn) = a;
+	     tr (nn) = b;
+	     ta (a) = "0"b;
+	     ta (b) = "0"b;
+	     ta (nn) = "1"b;
+	     nn = nn + 1;
+	     live = live - 1;
+	end;
+
+/* A parent is always made after its children, so taking the nodes in
+   reverse gives every node its depth before it passes it down.	*/
+
+	do k = 0 to nn - 1;
+	     td (k) = 0;
+	end;
+	do k = nn - 1 to 0 by -1;
+	     if tl (k) >= 0
+	     then do;
+		td (tl (k)) = td (k) + 1;
+		td (tr (k)) = td (k) + 1;
+	     end;
+	end;
+	do k = 0 to nw - 1;
+	     if wf (k) > 0 then wl (k) = td (k);
+	     else wl (k) = 0;
+	end;
+
+     end one_tree;
+
+     end build_lengths;
+
+/* canon -- the canonical codes in wc for the lengths in wl, by the
+   construction of RFC 1951 section 3.2.2.  put_code writes a code most
+   significant bit first, which is what these are.		*/
+
+canon:	proc;
+
+dcl (k, bl) fixed bin;
+dcl  cnt (0:15) fixed bin;
+dcl  nxt (0:16) fixed bin (24);
+dcl  code fixed bin (24);
+
+	do bl = 0 to mb;
+	     cnt (bl) = 0;
+	end;
+	do k = 0 to nw - 1;
+	     if wl (k) > 0 then cnt (wl (k)) = cnt (wl (k)) + 1;
+	end;
+	code = 0;
+	do bl = 1 to mb;
+	     code = 2 * (code + cnt (bl - 1));
+	     nxt (bl) = code;
+	end;
+	do k = 0 to nw - 1;
+	     if wl (k) > 0
+	     then do;
+		wc (k) = nxt (wl (k));
+		nxt (wl (k)) = nxt (wl (k)) + 1;
+	     end;
+	     else wc (k) = 0;
+	end;
+
+     end canon;
+
+/* rle_comb -- the code lengths in comb, run-length encoded into rl_sym,
+   rl_val and rl_bits.  Code-length symbol 16 repeats the length before it
+   three to six times, 17 a run of three to ten zeros, 18 a run of eleven
+   to 138.  A 16 is only ever written straight after the length it
+   repeats, so what it repeats is never a zero run.		*/
+
+rle_comb:
+	proc;
+
+dcl (i, run, cur, take) fixed bin;
+
+	nrl = 0;
+	i = 0;
+	do while (i < ncomb);
+	     cur = comb (i);
+	     run = 1;
+	     do while (i + run < ncomb);
+		if comb (i + run) ^= cur then goto run_done;
+		run = run + 1;
+	     end;
+run_done:
+	     i = i + run;
+	     if cur = 0
+	     then do while (run > 0);
+		if run < 3
+		then do;
+		     call rl_put (0, 0, 0);
+		     run = run - 1;
+		end;
+		else if run <= 10
+		then do;
+		     call rl_put (17, run - 3, 3);
+		     run = 0;
+		end;
+		else do;
+		     take = min (run, 138);
+		     call rl_put (18, take - 11, 7);
+		     run = run - take;
+		end;
+	     end;
+	     else do;
+		call rl_put (cur, 0, 0);
+		run = run - 1;
+		do while (run > 0);
+		     if run < 3
+		     then do;
+			call rl_put (cur, 0, 0);
+			run = run - 1;
+		     end;
+		     else do;
+			take = min (run, 6);
+			call rl_put (16, take - 3, 2);
+			run = run - take;
+		     end;
+		end;
+	     end;
+	end;
+
+/* rl_put -- one entry of the encoding. */
+
+rl_put:	proc (sy, vl, bt);
+
+dcl (sy, vl, bt) fixed bin parameter;
+
+	nrl = nrl + 1;
+	rl_sym (nrl) = sy;
+	rl_val (nrl) = vl;
+	rl_bits (nrl) = bt;
+
+     end rl_put;
+
+     end rle_comb;
+
+/* flush_block -- the symbols gathered so far as one deflate block, coded
+   whichever of dynamic and fixed Huffman takes fewer bits.  The extra
+   bits of the length and distance codes cost the same under either, so
+   they are left out of both sides of the comparison.		*/
+
+flush_block:
+	proc (final);
+
+dcl  final bit (1) aligned parameter;
+
+dcl (k, s, hlit, hdist, hclen) fixed bin;
+dcl (dyn_bits, fix_bits) fixed bin (35);
+
+/* clnl has to stay fixed bin to be passed to put_code as a code length,
+   so a code length going to put_lsb as a value passes through here.  An
+   argument of the wrong precision would go by value, which works but
+   draws warning 47.						*/
+
+dcl  lv fixed bin (24);
+
+/* Count the block.  The end of block symbol is sent once, so it is
+   counted once, and that is what keeps HLIT at 257 or more.	*/
+
+	do k = 0 to NLIT - 1;
+	     litf (k) = 0;
+	end;
+	do k = 0 to NDST - 1;
+	     dstf (k) = 0;
+	end;
+	do k = 1 to nsym;
+	     if sym_d (k) = 0
+	     then litf (sym_v (k)) = litf (sym_v (k)) + 1;
+	     else do;
+		s = len_code (sym_v (k));
+		litf (257 + s) = litf (257 + s) + 1;
+		s = dst_code (sym_d (k));
+		dstf (s) = dstf (s) + 1;
+	     end;
+	end;
+	litf (256) = litf (256) + 1;
+
+	nw = NLIT;
+	mb = MAXBITS;
+	do k = 0 to NLIT - 1;
+	     wf (k) = litf (k);
+	end;
+	call build_lengths;
+	call canon;
+	do k = 0 to NLIT - 1;
+	     litl (k) = wl (k);
+	     litc (k) = wc (k);
+	end;
+
+	nw = NDST;
+	mb = MAXBITS;
+	do k = 0 to NDST - 1;
+	     wf (k) = dstf (k);
+	end;
+	call build_lengths;
+	call canon;
+	do k = 0 to NDST - 1;
+	     dstl (k) = wl (k);
+	     dstc (k) = wc (k);
+	end;
+
+/* How many of each table to send.  Trailing zero lengths are dropped,
+   down to the 257 and 1 the format insists on.			*/
+
+	hlit = 257;
+	do k = NLIT - 1 to 257 by -1;
+	     if litl (k) > 0
+	     then do;
+		hlit = k + 1;
+		goto got_hlit;
+	     end;
+	end;
+got_hlit:
+	hdist = 1;
+	do k = NDST - 1 to 0 by -1;
+	     if dstl (k) > 0
+	     then do;
+		hdist = k + 1;
+		goto got_hdist;
+	     end;
+	end;
+got_hdist:
+	ncomb = 0;
+	do k = 0 to hlit - 1;
+	     comb (ncomb) = litl (k);
+	     ncomb = ncomb + 1;
+	end;
+	do k = 0 to hdist - 1;
+	     comb (ncomb) = dstl (k);
+	     ncomb = ncomb + 1;
+	end;
+	call rle_comb;
+
+	do k = 0 to NCLEN - 1;
+	     clnf (k) = 0;
+	end;
+	do k = 1 to nrl;
+	     clnf (rl_sym (k)) = clnf (rl_sym (k)) + 1;
+	end;
+	nw = NCLEN;
+	mb = MAXBITS_C;
+	do k = 0 to NCLEN - 1;
+	     wf (k) = clnf (k);
+	end;
+	call build_lengths;
+	call canon;
+	do k = 0 to NCLEN - 1;
+	     clnl (k) = wl (k);
+	     clnc (k) = wc (k);
+	end;
+
+	hclen = 4;
+	do k = NCLEN - 1 to 4 by -1;
+	     if clnl (CLEN_ORDER (k)) > 0
+	     then do;
+		hclen = k + 1;
+		goto got_hclen;
+	     end;
+	end;
+got_hclen:
+	dyn_bits = 17 + 3 * hclen;			/* 3 of block, 14 of counts */
+	do k = 1 to nrl;
+	     dyn_bits = dyn_bits + clnl (rl_sym (k)) + rl_bits (k);
+	end;
+	do k = 0 to NLIT - 1;
+	     if litf (k) > 0 then dyn_bits = dyn_bits + litf (k) * litl (k);
+	end;
+	do k = 0 to NDST - 1;
+	     if dstf (k) > 0 then dyn_bits = dyn_bits + dstf (k) * dstl (k);
+	end;
+
+	fix_bits = 3;
+	do k = 0 to NLIT - 1;
+	     if litf (k) > 0
+	     then fix_bits = fix_bits + litf (k) * fixed_len (k);
+	end;
+	do k = 0 to NDST - 1;
+	     if dstf (k) > 0 then fix_bits = fix_bits + dstf (k) * 5;
+	end;
+
+	if final then call put_lsb (1, 1);		/* BFINAL */
+	else call put_lsb (0, 1);
+
+	if dyn_bits <= fix_bits
+	then do;
+	     call put_lsb (2, 2);			/* BTYPE = dynamic */
+	     call put_lsb (hlit - 257, 5);
+	     call put_lsb (hdist - 1, 5);
+	     call put_lsb (hclen - 4, 4);
+	     do k = 0 to hclen - 1;
+		lv = clnl (CLEN_ORDER (k));
+		call put_lsb (lv, 3);
+	     end;
+	     do k = 1 to nrl;
+		call put_code (clnc (rl_sym (k)), clnl (rl_sym (k)));
+		if rl_bits (k) > 0 then call put_lsb (rl_val (k), rl_bits (k));
+	     end;
+	     call send_block ("1"b);
+	end;
+	else do;
+	     call put_lsb (1, 2);			/* BTYPE = fixed */
+	     call send_block ("0"b);
+	end;
+
+	nsym = 0;
+
+     end flush_block;
+
+/* send_block -- the symbols of the block, from the dynamic tables if dyn
+   is on and from the fixed ones otherwise.			*/
+
+send_block:
+	proc (dyn);
+
+dcl  dyn bit (1) aligned parameter;
+
+dcl (k, s, d, v, c) fixed bin (24);
+dcl  nbx fixed bin;
+
+	do k = 1 to nsym;
+	     v = sym_v (k);
+	     if sym_d (k) = 0
+	     then do;
+		if dyn then call put_code (litc (v), litl (v));
+		else do;
+		     call fixed_lit (v, c, nbx);
+		     call put_code (c, nbx);
+		end;
+	     end;
+	     else do;
+		s = len_code (v);
+		if dyn then call put_code (litc (257 + s), litl (257 + s));
+		else do;
+		     call fixed_lit (257 + s, c, nbx);
+		     call put_code (c, nbx);
+		end;
+		if LEN_EXTRA (s) > 0
+		then call put_lsb (v - LEN_BASE (s), LEN_EXTRA (s));
+		d = dst_code (sym_d (k));
+		if dyn then call put_code (dstc (d), dstl (d));
+		else call put_code (d, 5);
+		if DST_EXTRA (d) > 0
+		then call put_lsb (sym_d (k) - DST_BASE (d), DST_EXTRA (d));
+	     end;
+	end;
+
+	if dyn then call put_code (litc (256), litl (256));
+	else do;
+	     call fixed_lit (256, c, nbx);
+	     call put_code (c, nbx);
+	end;
+
+     end send_block;
 
 %include status_structures;
 

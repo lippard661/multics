@@ -2,8 +2,12 @@
 /****^  HISTORY COMMENTS:
   1) change(2026-09-27,Lippard), approve(2026-09-27,AML038):
      Written.
-  2) change(2026-10-06,Lippard), approve(2026-10-06,AML):	
+  2) change(2026-10-06,Lippard), approve(2026-10-06,AML):
       Add overwrite protection and -force.
+  3) change(2026-12-08,Lippard), approve(2026-12-08,AML):
+     Read the UNPACKED16 and PACKED9 octet derivations; refuse an
+     unknown one rather than reading it as BYTE8, which -byte8
+     overrides; and check access and status codes before writing.
                                                    END HISTORY COMMENTS */
 
 /* *********************************************************
@@ -27,16 +31,51 @@
    octets, and Multics storage is measured in bits, so the two differ by as
    much as 71 bits whenever the storage was packed nine octets to two words.
    gzip records the derivation and the bit count in the stored file name,
-   as ENTRYNAME.BITS.dense9, that being the only header field other
-   systems' tools propagate.  An extra subfield identified MU is also read
-   if one is present, since it is the tidier place for such a thing and
-   something else may write one; gzip here does not, because Apple's gzip
-   locates the stored name without honouring the extra field's length and
-   so loses the name whenever an extra field is there at all.
+   that being the only header field other systems' tools propagate:
+
+   ENTRYNAME		     BYTE8, nine bits to the octet.
+   ENTRYNAME.BITS.dense9     eight characters from nine octets, the
+			     storage padded to a multiple of 72 bits.
+   ENTRYNAME.BITS.packed9    the same bits padded to an octet instead,
+			     which is what the dps8m conv9 utility calls
+			     packed-9.
+   ENTRYNAME.BITS.unpacked16 one character from each pair of octets, the
+			     first of the pair holding its ninth bit.
+
+   DENSE9 and PACKED9 are the same packing and differ only in the fill
+   of the last group, so the octet count tells them apart: given the bit
+   count each form has exactly one length.  PACKED9 is read by putting
+   the fill back -- it is always zero -- and unpacking as DENSE9.
+
+   An extra subfield identified MU is also read if one is present, since it
+   is the tidier place for such a thing and something else may write one;
+   gzip here does not, because Apple's gzip locates the stored name without
+   honouring the extra field's length and so loses the name whenever an
+   extra field is there at all.  A subfield naming a derivation this
+   version does not know is refused rather than read as BYTE8, so that a
+   later form cannot be decoded silently and wrongly here.
 
    Failing both, the file is taken as a stream of octets and the segment is
    given nine times as many bits, which is the right reading of any gzip
    file made elsewhere.
+
+   That fallback is the trap in adding a derivation, and the first version
+   of this command fell into it.  A gunzip that does not know the name on
+   the file does not refuse the file: it falls through to the fallback,
+   reads the octets as BYTE8 and writes a wrong segment without
+   complaining, because the check value and the octet count describe the
+   octets, which arrived intact, and neither can say how they are to be
+   read.  An UNPACKED16 file given to that version comes out twice the
+   right length with every other character a zero or a one, silently.
+   That is why gzip writes UNPACKED16 only when asked, and why a file
+   written that way should be treated as unportable until a gunzip that
+   knows the form is installed wherever it might travel.
+
+   This version closes the trap for whatever comes next.  A stored name
+   ending .<digits>.<word> carries a derivation by construction, so an
+   unknown word there is refused rather than read as BYTE8 -- see
+   read_name_count for how an ordinary name that happens to look like one
+   is told apart, and -byte8 for the override.
 
    Huffman decoding follows the counts-and-symbols method of the reference
    decoder published with RFC 1951: one bit at a time, with two small
@@ -64,6 +103,8 @@ dcl  cu_$arg_ptr entry (fixed bin, ptr, fixed bin (21), fixed bin (35));
 dcl  expand_pathname_ entry (char (*), char (*), char (*), fixed bin (35));
 dcl  get_temp_segments_ entry (char (*), (*) ptr, fixed bin (35));
 dcl  release_temp_segments_ entry (char (*), (*) ptr, fixed bin (35));
+dcl  convert_packed9_$unpack9 entry (ptr, fixed bin (24), ptr,
+	fixed bin (24), fixed bin (35));
 dcl  convert_dense9_$unpack entry (ptr, fixed bin (24), ptr, fixed bin (24),
 	fixed bin (35));
 dcl  cv_dec_check_ entry (char (*), fixed bin (35)) returns (fixed bin (35));
@@ -73,6 +114,7 @@ dcl  command_query_$yes_no entry () options (variable);
 dcl  error_table_$bad_arg fixed bin (35) ext static;
 dcl  error_table_$badopt fixed bin (35) ext static;
 dcl  error_table_$too_many_args fixed bin (35) ext static;
+dcl  error_table_$moderr fixed bin (35) ext static;
 
 /* Builtins */
 
@@ -88,6 +130,14 @@ dcl  MAX_OUT fixed bin (24) int static options (constant) init (1044480);
 dcl  IN_MAX fixed bin (24) int static options (constant) init (1044480);
 dcl  RW_ACCESS fixed bin (5) int static options (constant) init (01010b);
 dcl  MAXBITS fixed bin int static options (constant) init (15);
+
+/* The octet derivations.  These are the values the MU subfield carries, so
+   they are not to be renumbered.  gzip here writes the same set.	*/
+
+dcl  D_BYTE8 fixed bin int static options (constant) init (0);
+dcl  D_DENSE9 fixed bin int static options (constant) init (1);
+dcl  D_UNPACKED16 fixed bin int static options (constant) init (2);
+dcl  D_PACKED9 fixed bin int static options (constant) init (3);
 
 dcl  XOR bit (4) aligned int static options (constant) init ("0110"b);
 dcl  CRC_POLY bit (32) aligned int static options (constant)
@@ -122,7 +172,8 @@ dcl  POW2 (0:16) fixed bin (24) int static options (constant)
 
 dcl (in_dir, out_dir) char (168);
 dcl (in_ent, out_ent, gz_ent) char (32);
-dcl (got_out, force_sw) bit (1) aligned;
+dcl (got_out, force_sw, byte8_sw) bit (1) aligned;
+dcl  bad_deriv bit (1) aligned;			/* a derivation we do not know */
 dcl (nargs, argno, npaths) fixed bin;
 dcl  sb_area (20) fixed bin (35) aligned;		/* for hcs_$status_ */
 dcl (in_ptr, out_ptr) ptr;
@@ -143,10 +194,10 @@ dcl  ip fixed bin (24);				/* bits consumed */
 dcl  nstrm fixed bin (24);				/* bits available */
 dcl  nout fixed bin (24);				/* octets produced */
 dcl  nbits fixed bin (24);				/* bits of storage */
-dcl  dense9 bit (1) aligned;
+dcl  deriv fixed bin;				/* one of D_BYTE8 etc. */
 dcl  got_mu bit (1) aligned;
-dcl (flg, xlen, si1, si2, slen, sver) fixed bin;
-dcl (i, t, u) fixed bin (24);
+dcl (flg, xlen, si1, si2, slen, sver, sdrv) fixed bin;
+dcl (i, t, u, nch) fixed bin (24);
 dcl  fname char (128);
 dcl  fname_len fixed bin;
 dcl  crc bit (32) aligned;
@@ -184,6 +235,8 @@ dcl  out_seg char (MAX_OUT) based (out_ptr);
 
 	got_out = "0"b;
 	force_sw = "0"b;
+	byte8_sw = "0"b;
+	bad_deriv = "0"b;
 	npaths = 0;
 
 	call cu_$arg_count (nargs, code);
@@ -195,6 +248,8 @@ dcl  out_seg char (MAX_OUT) based (out_ptr);
 		then do;
 		     if arg = "-force" | arg = "-fc"
 		     then force_sw = "1"b;
+		     else if arg = "-byte8" | arg = "-b8"
+		     then byte8_sw = "1"b;
 		     else do;
 			call com_err_ (error_table_$badopt, ME, "^a", arg);
 			return;
@@ -267,7 +322,7 @@ next_arg:
 	     end;
 	end;
 
-	if ^force_sw then call confirm_overwrite;
+	call check_output;
 
 	if in_len < 18					/* header plus trailer */
 	then do;
@@ -320,10 +375,17 @@ next_arg:
 /* The bit count, from the subfield if it survived, else from the stored
    name, else nine bits to the octet as for any gzip file from elsewhere. */
 
-	if ^got_mu then call read_name_count;
+	if byte8_sw
+	then got_mu = "0"b;			/* whatever was found, ignore it */
+	else if ^got_mu
+	then do;
+	     call read_name_count;
+	     if bad_deriv then goto cleanup;
+	end;
+
 	if ^got_mu
 	then do;
-	     dense9 = "0"b;
+	     deriv = D_BYTE8;
 	     nbits = 9 * nout;
 	end;
 
@@ -337,8 +399,14 @@ next_arg:
 	     goto cleanup;
 	end;
 	call hcs_$truncate_seg (out_ptr, 0, code);
+	if code ^= 0
+	then do;
+	     call com_err_ (code, ME, "Truncating ^a>^a.", rtrim (out_dir),
+		rtrim (out_ent));
+	     goto cleanup;
+	end;
 
-	if dense9
+	if deriv = D_DENSE9
 	then do;
 	     if nout ^= 9 * divide (nbits + 71, 72, 24, 0)
 	     then do;
@@ -354,19 +422,100 @@ next_arg:
 		goto cleanup;
 	     end;
 	end;
+
+/* PACKED9: the DENSE9 octets with the fill of the last 72-bit group
+   left off.  $unpack9 takes the stream as it stands, so nothing is
+   filled in or moved here and the count check is the only arithmetic.
+   It is kept even though $unpack9 refuses a disagreement itself,
+   because naming the two numbers is of more use than a status code; the
+   DENSE9 branch above does the same.				*/
+
+	else if deriv = D_PACKED9
+	then do;
+	     nch = divide (nbits + 8, 9, 24, 0);
+	     if nout ^= divide (9 * nch + 7, 8, 24, 0)
+	     then do;
+		call com_err_ (error_table_$bad_arg, ME,
+		     "A bit count of ^d calls for ^d octets and the file^/expanded to ^d.",
+		     nbits, divide (9 * nch + 7, 8, 24, 0), nout);
+		goto cleanup;
+	     end;
+	     call convert_packed9_$unpack9 (outp, nout, out_ptr, nbits, code);
+	     if code ^= 0
+	     then do;
+		call com_err_ (code, ME, "Unpacking the octets.");
+		goto cleanup;
+	     end;
+	end;
+
+/* UNPACKED16: one character from each pair of octets, the first of the
+   pair holding its ninth bit and so being zero or one.  A first octet
+   that is anything else says the file is not what its name claims, and is
+   refused rather than folded into the character.  The characters past the
+   bit count, if it is not a multiple of nine, go in as they arrive and
+   are then cut off by the bit count.				*/
+
+	else if deriv = D_UNPACKED16
+	then do;
+	     nch = divide (nbits + 8, 9, 24, 0);
+	     if nout ^= 2 * nch
+	     then do;
+		call com_err_ (error_table_$bad_arg, ME,
+		     "A bit count of ^d calls for ^d octets and the file^/expanded to ^d.",
+		     nbits, 2 * nch, nout);
+		goto cleanup;
+	     end;
+	     do i = 1 to nch;
+		u = rank (substr (outo, 2 * i - 1, 1));
+		if u > 1
+		then do;
+		     call com_err_ (error_table_$bad_arg, ME,
+			"^a is named unpacked16 but octet ^d is ^d, where only^/zero and one can stand for a ninth bit.",
+			rtrim (in_ent), 2 * i - 1, u);
+		     goto cleanup;
+		end;
+		substr (out_seg, i, 1) =
+		     byte (256 * u + rank (substr (outo, 2 * i, 1)));
+	     end;
+	end;
+
 	else do;
 	     if nout > 0 then substr (out_seg, 1, nout) = substr (outo, 1, nout);
 	     nbits = 9 * nout;
 	end;
 
+/* The contents are in place by now, so a failure here leaves a segment
+   whose bit count or length is wrong rather than one that is missing.
+   That is worth saying out loud: the bit count is the thing this command
+   exists to restore, and a segment carrying the right octets under the
+   wrong count is the one kind of damage nothing downstream detects.  */
+
 	call hcs_$set_bc_seg (out_ptr, nbits, code);
+	if code ^= 0
+	then do;
+	     call com_err_ (code, ME,
+		"Setting the bit count of ^a>^a to ^d.  The segment"
+		|| " holds the^/right octets under the wrong count.",
+		rtrim (out_dir), rtrim (out_ent), nbits);
+	     goto cleanup;
+	end;
+
 	call hcs_$truncate_seg (out_ptr, divide (nbits + 35, 36, 24, 0), code);
+	if code ^= 0
+	then do;
+	     call com_err_ (code, ME, "Truncating ^a>^a to ^d words.",
+		rtrim (out_dir), rtrim (out_ent),
+		divide (nbits + 35, 36, 24, 0));
+	     goto cleanup;
+	end;
+
 	call hcs_$terminate_noname (out_ptr, code);
 	out_ptr = null ();
 	goto cleanup;
 
 usage:
-	call com_err_ (0, ME, "Usage:  gunzip input_file {output_file} {-force}");
+	call com_err_ (0, ME,
+	     "Usage:  gunzip input_file {output_file} {-force} {-byte8}");
 	return;
 
 data_error:
@@ -381,11 +530,23 @@ cleanup:
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
-/* confirm_overwrite -- ask before replacing an output segment that is
-   already there.  -force skips it, and an exec_com can drive it either way
-   with the answer command.					*/
+/* check_output -- the output segment, before anything has been written to
+   it.  Three questions in this order: is it there, can it be written, and
+   does the user want it replaced.
 
-confirm_overwrite:
+   The access test comes before the question because the answer cannot
+   matter if the write is going to be refused, and -force skips the
+   question but not the test.  Without it the first store into the segment
+   signals no_write_permission, which is a fault rather than a diagnostic:
+   it names a line number in this program and leaves the user to work out
+   that the segment they were just asked about is one they cannot write.
+
+   hcs_$status_ already returns the caller's effective mode, so the test
+   costs nothing beyond reading a field of a structure this program
+   already fetches.  -force skips the question, so an exec_com can drive
+   it either way with the answer command.			*/
+
+check_output:
 	proc;
 
 dcl  yes_sw bit (1);
@@ -396,13 +557,39 @@ dcl  cd fixed bin (35);
 	call hcs_$status_ (out_dir, out_ent, 1, status_ptr, null (), cd);
 	if cd ^= 0 then return;			/* not there, or not ours to see */
 
+/* A directory first, because the five mode bits mean sma there rather
+   than rew, so the test below would be reading the wrong bit.  A link is
+   not a case: hcs_$status_ was given switch 1, so it chased the link and
+   the type and mode are the target's.				*/
+
+	if status_ptr -> status_branch.short.type = Directory
+	then do;
+	     call com_err_ (error_table_$bad_arg, ME,
+		"^a>^a is a directory.", rtrim (out_dir), rtrim (out_ent));
+	     goto cleanup;
+	end;
+
+/* Bit 4 of the five-bit mode is write.  RW_ACCESS above is "01010"b, with
+   read bit 2 and write bit 4, which is where the 4 comes from.  This is
+   the effective access rather than raw_mode, so ring brackets and the
+   like are already accounted for.				*/
+
+	if substr (status_ptr -> status_branch.short.mode, 4, 1) = "0"b
+	then do;
+	     call com_err_ (error_table_$moderr, ME,
+		"^a>^a cannot be written.", rtrim (out_dir), rtrim (out_ent));
+	     goto cleanup;
+	end;
+
+	if force_sw then return;
+
 	qcode = 0;
 	call command_query_$yes_no (yes_sw, qcode, ME,
 	     "^a>^a already exists.  Answering yes truncates it and writes^/the new contents over it.  Answering no stops the command.",
 	     "Do you want to overwrite ^a>^a?", rtrim (out_dir), rtrim (out_ent));
 	if ^yes_sw then goto cleanup;
 
-     end confirm_overwrite;
+     end check_output;
 
 /* get_in -- one octet of the input, by position. */
 
@@ -455,7 +642,7 @@ read_header:
 dcl (n, sub_end) fixed bin (24);
 
 	got_mu = "0"b;
-	dense9 = "0"b;
+	deriv = D_BYTE8;
 	nbits = 0;
 	fname_len = 0;
 
@@ -495,7 +682,23 @@ dcl (n, sub_end) fixed bin (24);
 		     sver = get_in (hx + 4);
 		     if sver = 1
 		     then do;
-			dense9 = (get_in (hx + 5) = 1);
+			sdrv = get_in (hx + 5);
+
+/* An unknown derivation is refused.  Reading it as BYTE8, which is what
+   taking the low bit of the field used to do, would write a wrong segment
+   and report nothing.						*/
+
+			if sdrv ^= D_BYTE8 & sdrv ^= D_DENSE9
+			     & sdrv ^= D_UNPACKED16 & sdrv ^= D_PACKED9
+			     & ^byte8_sw
+			then do;
+			     call com_err_ (error_table_$bad_arg, ME,
+				"^a names octet derivation ^d in its MU subfield,^/which this version of gunzip does not know.",
+				rtrim (in_ent), sdrv);
+			     hx = -1;
+			     return;
+			end;
+			deriv = sdrv;
 			nbits = get_in (hx + 6) + 256 * get_in (hx + 7)
 			     + 65536 * get_in (hx + 8)
 			     + 16777216 * get_in (hx + 9);
@@ -549,36 +752,104 @@ truncated:
 
      end read_header;
 
-/* read_name_count -- the bit count from the stored name, for a file whose
-   extra field was lost to a tool that rewrote it.  The name ends
-   ".<bitcount>.dense9" when gzip on this system wrote it.	*/
+/* read_name_count -- the derivation and the bit count from the stored
+   name, for a file whose extra field was lost to a tool that rewrote it,
+   or that was made by a gzip that writes no extra field, as this one does
+   not.  The name ends ".<bitcount>.<derivation>", the derivation being
+   dense9, packed9 or unpacked16.  A name that matches none of them
+   leaves the derivation alone, and the caller then reads the file as
+   BYTE8.							*/
 
 read_name_count:
 	proc;
 
-dcl (n, d) fixed bin;
+dcl (n, d1, d2) fixed bin;				/* the last two periods */
 dcl  cd fixed bin (35);
 dcl  val fixed bin (35);
+dcl  wlen fixed bin;				/* length of the last part */
+dcl  dv fixed bin;
 
-	if fname_len < 10 then return;
-	if substr (fname, fname_len - 6, 7) ^= ".dense9" then return;
-	d = 0;
-	do n = fname_len - 7 to 1 by -1;
+/* There is a derivation in the name only if it ends .<digits>.<word>, so
+   find the last two periods and the number between them.	*/
+
+	d1 = 0;
+	do n = fname_len to 2 by -1;
 	     if substr (fname, n, 1) = "."
 	     then do;
-		d = n;
-		goto found;
+		d1 = n;
+		goto got_d1;
 	     end;
 	end;
-found:
-	if d = 0 then return;
-	if d >= fname_len - 7 then return;
-	val = cv_dec_check_ (substr (fname, d + 1, fname_len - 7 - d), cd);
-	if cd ^= 0 then return;
+got_d1:
+	if d1 = 0 then return;
+	if d1 = fname_len then return;		/* nothing after it */
+
+	d2 = 0;
+	do n = d1 - 1 to 2 by -1;
+	     if substr (fname, n, 1) = "."
+	     then do;
+		d2 = n;
+		goto got_d2;
+	     end;
+	end;
+got_d2:
+	if d2 = 0 then return;
+	if d2 + 1 > d1 - 1 then return;		/* nothing between them */
+
+	val = cv_dec_check_ (substr (fname, d2 + 1, d1 - d2 - 1), cd);
+	if cd ^= 0 then return;			/* not a number: not a marker */
 	if val <= 0 then return;
-	dense9 = "1"b;
-	nbits = val;
-	got_mu = "1"b;
+
+/* Only the names this system writes are known.  dense9 and packed9 are
+   the same packing under two paddings, and both are read: the bit count
+   gives each of them exactly one octet count, so the name says which is
+   meant and the length then confirms it.  An earlier version refused
+   packed9 on the ground that a file under that name could be either
+   form, which was wrong -- the two lengths differ wherever the paddings
+   do, and where they agree the octets are identical.		*/
+
+	wlen = fname_len - d1;
+	dv = -1;
+	if wlen = 6
+	then if substr (fname, d1 + 1, wlen) = "dense9" then dv = D_DENSE9;
+	if dv < 0 & wlen = 7
+	then if substr (fname, d1 + 1, wlen) = "packed9" then dv = D_PACKED9;
+	if dv < 0 & wlen = 10
+	then if substr (fname, d1 + 1, wlen) = "unpacked16"
+	     then dv = D_UNPACKED16;
+
+	if dv >= 0
+	then do;
+	     deriv = dv;
+	     nbits = val;
+	     got_mu = "1"b;
+	     return;
+	end;
+
+/* A word there that this version does not know is either a derivation
+   added after it was written or an ordinary part of a name.  Reading it
+   as BYTE8 is what the first version of this command did, and for a
+   derivation that writes a wrong segment and reports nothing: the check
+   value and the octet count describe the octets, which arrived intact,
+   so neither can say anything about how they are to be read.
+
+   The two cases are told apart by the number.  Every derivation of
+   octets from Multics storage yields between a ninth and two ninths of
+   an octet to the bit, so a real bit count is between four and nine
+   times the octet count: eight for DENSE9, four and a half for
+   UNPACKED16.  A name like linux-6.1.tar carries a 1 where the count
+   would be and falls far outside that, so it is left alone and the file
+   is read as octets.  Inside it, the file is refused rather than read
+   wrongly, and -byte8 is there for a name that lands inside it by
+   accident.							*/
+
+	if val < 4 * nout then return;
+	if val > 9 * nout then return;
+
+	call com_err_ (error_table_$bad_arg, ME,
+	     "^a is stored under the name^/^a^/whose last part names an octet derivation this version of^/gunzip does not know.  Give -byte8 if the name means something^/else and the file is a plain stream of octets.",
+	     rtrim (in_ent), substr (fname, 1, fname_len));
+	bad_deriv = "1"b;
 
      end read_name_count;
 
