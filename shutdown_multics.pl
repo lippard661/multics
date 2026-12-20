@@ -12,21 +12,39 @@
 # If any step times out, the script prints a console snapshot and exits 1
 # WITHOUT killing the simulator, so you can finish by hand without risking
 # the disk images.
+# Written prior to 12 October 2026 by Claude Opus 5.5 at the direction of Jim Lippard.
+# Modified 20 December 2026 by Jim Lippard to add options to specify target user,
+#    session, and release.
 
 use strict;
 use warnings;
+use Getopt::Std;
 use Time::HiRes qw(sleep time);
+
+my %opts;
+
+getopts ('u:s:r:', \%opts) || die "Usage: shutdown_multics.pl [-u user|-s session|-r release]\n";
+if ($opts{'u'}) {
+    die "-u user must start with _multics and be a valid user.\n" if ($opts{'u'} !~ /^_multics/);
+}
+if ($opts{'s'}) {
+    die "-s session must start with multics.\n" if ($opts{'s'} !~ /^multics/);
+}
+if ($opts{'r'}) {
+    die "-r release must be MRn.n\n" if ($opts{'r'} !~ /^MR\d+\.\d+$/);
+}
 
 $| = 1;    # unbuffered output, so progress shows live under rcctl -d
 
 # --- CONFIGURATION ---
 my $tmux_bin    = '/usr/bin/tmux';
 my $pgrep_bin   = '/usr/bin/pgrep';
-my $target_user = '_multics';
-my $session     = 'multics';
+my $target_user = $opts{'u'} || '_multics';
+my $session     = $opts{'u'} || 'multics';
+my $release     = $opts{'r'} || 'MR12.9';
 my $pane        = "$session:0.0";
-my $pexp        = '.*dps8 /home/_multics/MR12.9_boot.ini';    # same as rc script
-my $console_log = '/home/_multics/.shutdown-console.log';      # kept for debugging
+my $pexp        = '.*dps8 /home/' . $target_user . '/' . $release . '_boot.ini';    # same as rc script
+my $console_log = '/home/' . $target_user . '/.shutdown-console.log';      # kept for debugging
 
 # Log out all daemons with 'logout * * *' before 'shut' (the clean way).
 # If any are still on when 'shut' runs, its "Do you want to shut down?"
