@@ -22,7 +22,7 @@ pexp=".*dps8 /home/_multics/MR12.9_boot.ini"
 rc_reload=NO
 
 rc_stop() {
-	/usr/local/sbin/shutdown_multics.pl
+	/usr/local/sbin/shutdown_multics.pl -r MR12.9
 }
 
 rc_cmd $1
