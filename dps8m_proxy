@@ -1,0 +1,19 @@
+#!/bin/ksh
+daemon="/usr/local/sbin/dps8m-proxy"
+daemon_flags="--ssh-addr [fd00:dead:beef::1]:22222 --telnet-host 10.x.x.x:6180 --cert-dir /var/db/dps8m_proxy/certs --log-dir /var/db/dps8m_proxy/log --db-file /var/db/dps8m_proxy/proxy.db --whitelist /etc/dps8m_proxy/whitelist"
+daemon_user="_dps8m_proxy"
+
+. /etc/rc.d/rc.subr
+
+rc_bg=YES
+
+rc_pre() {
+	install -d -o _dps8m_proxy -g _dps8m_proxy -m 0700 \
+	    /var/db/dps8m_proxy /var/db/dps8m_proxy/certs /var/db/dps8m_proxy/log
+}
+
+rc_reload() {
+	pkill -HUP -xf "${pexp}"
+}
+
+rc_cmd $1

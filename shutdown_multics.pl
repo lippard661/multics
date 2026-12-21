@@ -115,7 +115,7 @@ sub pledge_and_unveil {
     unveil ($tmux_bin, 'x') || die "Cannot unveil $tmux_bin. $!\n";
     unveil ($pgrep_bin, 'x') || die "Cannot unveil $pgrep_bin. $!\n";
     unveil ('/usr/bin/su', 'x') || die "Cannot unveil /usr/bin/su. $!\n";
-    unveil ('/dev/null', 'rw') || die "Cannot unveil /dev/null. $!\n";
+    unveil ('/dev/null', 'rwc') || die "Cannot unveil /dev/null. $!\n";
     unveil ("/home/" . $target_user, 'rc') || die "Cannot unveil /home/$target_user. $!\n";
     unveil () || die "Cannot lock unveil. $!\n";
     my @PROMISES = ('rpath', 'wpath', 'cpath', 'exec', 'proc');
