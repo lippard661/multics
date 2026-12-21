@@ -109,6 +109,8 @@ sub send_line {
     tmux('send-keys', '-t', $pane, 'Enter');
 }
 
+# Initial pledge and unveil if on OpenBSD.
+# wpath for /dev/null and console log, cpath for console log.
 sub pledge_and_unveil {
     unveil ($tmux_bin, 'x') || die "Cannot unveil $tmux_bin. $!\n";
     unveil ($pgrep_bin, 'x') || die "Cannot unveil $pgrep_bin. $!\n";
@@ -118,6 +120,12 @@ sub pledge_and_unveil {
     unveil () || die "Cannot lock unveil. $!\n";
     my @PROMISES = ('rpath', 'wpath', 'cpath', 'exec', 'proc');
     pledge (@PROMISES) || die "Cannot pledge promises. $!\n";
+}
+
+# Drop wpath and cpath, no longer needed.
+sub tighten_pledges {
+    my @PROMISES = ('rpath', 'exec', 'proc');
+    pledge (@PROMISES) || die "Cannot reduce pledged promises. $!\n";
 }
 
 # Type a command at a prompt we've just seen. Keys that arrive before the
@@ -312,6 +320,9 @@ unlink $console_log;
 tmux('pipe-pane', '-t', $pane, "exec cat > $console_log")
     or fail("could not start console logging");
 for (1 .. 40) { last if -e $console_log; sleep 0.05 }
+
+# No longer need wpath or cpath.
+tighten_pledges () if ($^O eq 'openbsd');
 
 my $state = detect_state();
 print "-> Console appears to be at stage: $state\n";
