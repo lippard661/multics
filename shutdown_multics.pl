@@ -116,6 +116,8 @@ sub pledge_and_unveil {
     unveil ($pgrep_bin, 'x') || die "Cannot unveil $pgrep_bin. $!\n";
     unveil ('/usr/bin/su', 'x') || die "Cannot unveil /usr/bin/su. $!\n";
     unveil ('/dev/null', 'rwc') || die "Cannot unveil /dev/null. $!\n";
+ 	# c: perl's '>' opens O_WRONLY|O_CREAT|O_TRUNC, and unveil
+	# checks O_CREAT against c even for a file that already exists.
     unveil ("/home/" . $target_user, 'rc') || die "Cannot unveil /home/$target_user. $!\n";
     unveil () || die "Cannot lock unveil. $!\n";
     my @PROMISES = ('rpath', 'wpath', 'cpath', 'exec', 'proc');
