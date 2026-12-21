@@ -15,10 +15,13 @@
 # Written prior to 12 October 2026 by Claude Opus 5.5 at the direction of Jim Lippard.
 # Modified 20 December 2026 by Jim Lippard to add options to specify target user,
 #    session, and release.
+# Modified 21 December 2026 by Jim Lippard to add pledge and unveil.
 
 use strict;
 use warnings;
 use Getopt::Std;
+use if $^O eq 'openbsd', 'OpenBSD::Pledge';
+use if $^O eq 'openbsd', 'OpenBSD::Unveil';
 use Time::HiRes qw(sleep time);
 
 my %opts;
@@ -104,6 +107,17 @@ sub send_line {
     my ($text) = @_;
     tmux('send-keys', '-t', $pane, '-l', $text);    # literal text
     tmux('send-keys', '-t', $pane, 'Enter');
+}
+
+sub pledge_and_unveil {
+    unveil ($tmux_bin, 'x') || die "Cannot unveil $tmux_bin. $!\n";
+    unveil ($pgrep_bin, 'x') || die "Cannot unveil $pgrep_bin. $!\n";
+    unveil ('/usr/bin/su', 'x') || die "Cannot unveil /usr/bin/su. $!\n";
+    unveil ('/dev/null', 'rw') || die "Cannot unveil /dev/null. $!\n";
+    unveil ("/home/" . $target_user, 'rc') || die "Cannot unveil /home/$target_user. $!\n";
+    unveil () || die "Cannot lock unveil. $!\n";
+    my @PROMISES = ('rpath', 'wpath', 'cpath', 'exec', 'proc');
+    pledge (@PROMISES) || die "Cannot pledge promises. $!\n";
 }
 
 # Type a command at a prompt we've just seen. Keys that arrive before the
@@ -283,6 +297,9 @@ sub detect_state {
 }
 
 # --- MAIN ---
+# Pledge and unveil.
+pledge_and_unveil () if ($^O eq 'openbsd');
+
 print "Initiating Multics shutdown sequence...\n";
 
 unless (sim_running()) {
