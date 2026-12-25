@@ -10,6 +10,9 @@ abbrev.bash
 Multics abbrevs support (without the dot-commands) in ksh:
 abbrev.ksh
 
+Multics events calendar file:
+calendar.Multics
+
 Also see Multics Basic:
 https://github.com/lippard661/MBasic
 

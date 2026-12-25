@@ -1,0 +1,106 @@
+/*
+ * calendar.multics -- significant dates in Multics history, for calendar(1).
+ *
+ * Compiled 25 Dec 2026 from the multicians.org chronology, published
+ * papers, and Honeywell memos in Jim Lippard's papers.
+ * Entries known only to the month are listed on the 1st and marked
+ * '(month)'. Each line ends with the year.
+ * Use:  calendar -f calendar.multics   (or #include it from ~/.calendar/calendar)
+ */
+
+01/01	GE-645 delivered to Project MAC and Bell Labs, 1967 (month only)
+01/01	Multics MR2.0, 1975 (month only)
+01/01	Multics MR10.2, 1984 (month only)
+01/01	John McCarthy's memo to Philip Morse proposing time-sharing at MIT, 1959
+01/02	MIT Multics shut down (MSS 38.3), 1988
+01/17	Honeywell announces Multics and the 6180 as products, Boston Museum of Science, 1973
+01/21	Multics Symposium at MIT (21-22 Jan), 1971
+01/22	Honeywell CNO Multics site installed, 1979
+02/03	ACTC (Calgary) becomes an additional Multics development site, 1984
+02/28	AFDSC system D shut down, 1992
+03/01	Schroeder & Saltzer, 'A Hardware Architecture for Implementing Protection Rings', CACM, 1972 (month only)
+03/01	Multics MR3.1 (AIM), 1976 (month only)
+03/01	Multics MR7.0, 1979 (month only)
+03/01	Multics MR8.0 (process preservation; ORION support), 1980 (month only)
+03/09	Multics Development Center moved under Software Development Operations (Dressen), 1987
+03/15	Cardiff Joint Computing Centre Multics shut down, 1991
+03/16	Renier memo: 'major commitment' to Multics; OMSD takes responsibility; new hardware (Flower) promised, 1984
+03/18	Renier to Baryza: Flower already cancelled for cost, 1985
+03/26	Passwords required on CTSS accounts (Corbató), 1964
+03/27	Site N (Flagship) installed, 1980
+03/27	Clingen: CISL to lead New Operating System (VS3) development; Multics work to Phoenix, 1986
+03/27	Honeywell Bull formed (Bull 42.5%, Honeywell 42.5%, NEC 15%), 1987
+03/31	AFDSC system M shut down, 1992
+03/31	NSA DOCKMASTER shut down, 1998
+04/01	Bell Labs withdraws from Multics; Unix begun on a PDP-7 shortly after, 1969 (month only)
+04/07	System M moved (7-8 Apr; coordinated by Art Beattie), 1988
+04/10	Manno memo: SCOS plant shutdowns and layoffs; Multics employees exempt, 1985
+04/11	PL/I chosen as the VS3 (Opus) kernel language, partly to port Multics code, 1986
+04/25	Ford Multics shut down, 1997
+05/01	Daley & Dennis, 'Virtual Memory, Processes, and Sharing in MULTICS', CACM, 1968 (month only)
+05/01	Corbató, Daggett & Daley, 'An Experimental Time-Sharing System' (CTSS), Spring Joint Computer Conference (SJCC, 1-3 May), 1962
+05/22	Honeywell CISL closes; Opus team moves to Billerica, 1986
+05/31	AFDSC system T shut down, 1988
+06/01	Multics MR1.0, the first standard Honeywell release, 1974 (month only)
+06/01	Karger & Schell, 'Multics Security Evaluation: Vulnerability Analysis' (ESD-TR-74-193), 1974 (month only)
+06/01	Multics MR11.0 (B2 security), 1985 (month only)
+06/01	Multics simulator 1.0 released, with MR12.6f, 2017 (month only)
+06/14	The original Multics 'Flag Day' (US Flag Day): all files converted at once from the 1963 ASCII character set to the 1965 revision, the incompatible cutover that gave the jargon term its name, 1966
+06/16	University of Calgary Multics shut down, 1993
+06/26	J. C. R. Licklider dies, 1990
+06/30	Last AFDSC Multics (system Z) shut down, 1992
+07/01	Multics MR4.0 (New Storage System), 1976 (month only)
+07/01	Honeywell tells customers: no new Multics hardware; development to wind down after MR12, 1985 (month only)
+07/01	Multics MR12.7 released for the simulator, 2021 (month only)
+07/01	Project MAC formally begins at MIT, about this date (ARPA contract authorized March 1963), 1963
+07/07	CGI (formerly ACTC) Multics shut down, 2000
+07/12	Fernando J. Corbató dies, aged 93, 2019
+07/13	Robert M. Fano dies, aged 98, 2016
+07/20	Last CTSS machine (the 'red machine') turned off at MIT, 1973
+08/01	General Electric selected to supply the GE-645 for Project MAC, 1964 (month only)
+08/15	DoD 'Orange Book' (Trusted Computer System Evaluation Criteria, CSC-STD-001-83) published, 1983
+08/29	Multics MR11 awarded the Orange Book B2 rating by NCSC, 1985
+08/31	Software Technologies and Multics Support (STMS) chartered; Opus (VS3) under Gintell, 1987
+09/01	MIT Multics on the ARPANET as host #6, 1971 (month only)
+09/01	Saltzer & Schroeder, 'The Protection of Information in Computer Systems', Proc. IEEE, 1975 (month only)
+09/01	Multics MR3.0, 1975 (month only)
+09/01	Multics MR6.5 (video terminals), 1978 (month only)
+09/03	Manno charters the Operating System Kernel Study (the road to NOS/VS3/Opus), 1985
+09/03	DDDS/ORAE (Ottawa) Multics shut down, 1993
+09/14	St John's University Multics shut down, 1989
+09/30	RADC Multics shut down, 1989
+10/01	Demonstrable Initial Multics milestone (8 users), 1968 (month only)
+10/01	Multics opened to paying users at MIT, 1969 (month only)
+10/01	Honeywell acquires GE's computer business (the 'merger'), 1970 (month only)
+10/01	Anderson Report (computer security planning study, led by Roger Schell) published, 1972 (month only)
+10/01	Ritchie & Thompson present Unix at the 4th ACM SOSP, 1973 (month only)
+10/01	Multics MR6.0, 1977 (month only)
+10/01	Multics MR9.0 (DPS 8/70M), 1981 (month only)
+10/01	Multics MR10.0 (forum, X.25, IOM paged mode), 1982 (month only)
+10/01	Multics MR10.1; NSA DOCKMASTER installed, 1983 (month only)
+10/10	Bristol & Bath (Avon) Multics shut down, 1988
+10/12	Dennis Ritchie dies, 2011
+10/20	GM Multics shut down, 1998
+10/30	Last Multics site, Canadian DND Halifax, shut down (17:08Z), 2000
+11/01	Bell Telephone Laboratories joins the Multics project with MIT and GE, 1964 (month only)
+11/01	System M (Phoenix) 'H6090'/early 6180 installed; MIT 6180 installed, 1972 (month only)
+11/01	Multics MR12.2 (TCP/IP support), 1988 (month only)
+11/01	Multics MR12.5, 1992 (month only)
+11/01	Multics source released as open source at MIT, courtesy of Bull HN, 2007 (month only)
+11/01	Harry Reed's simulator boots Multics MR12.5, 2014 (month only)
+11/04	Honeywell creates Multics Operations (Meyer memo), 1983
+11/12	Clingen plan: Multics development and support move to Phoenix, 1985
+11/16	R. M. Tanner, 'The Multics Challenge' memo, 1983
+11/17	Meyer letter: strategic products are GCOS 6, 7, 8 and UNIX, 1987
+11/28	Honeywell System M (Phoenix) shut down, 1993
+11/30	Six Multics papers presented at the Fall Joint Computer Conference (FJCC), incl. Corbató & Vyssotsky, 'Introduction and Overview of the Multics System', 1965
+12/01	Multics Phase 1 milestone: single-process boot on the GE-645 (Morris, Van Vleck), 1967 (month only)
+12/01	Multics becomes self-hosting at Tech Square, 1968 (month only)
+12/01	Multics MR5.0, 1976 (month only)
+12/01	Formal B2 evaluation of Multics begins at the DoD Computer Security Center, 1982 (month only)
+12/01	Multics MR12.0 (BOS eliminated; C compiler), 1986 (month only)
+12/01	Multics MR12.3, 1989 (month only)
+12/01	Multics MR12.4, 1990 (month only)
+12/11	Honeywell CNO Multics shut down, 1987
+12/20	Bull announces ACTC will take over worldwide Multics support and development, 1988
+12/22	McDonnell Douglas Multics shut down, 1995
