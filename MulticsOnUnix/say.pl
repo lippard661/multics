@@ -158,19 +158,31 @@ sub pig_latin {
         my $word = $1;
         my $wl = length $word;
 
-        # v: position (1-based) of the first vowel
+        # v: position (1-based) of the first vowel, skipping a "u" that
+        # follows a "q".  "qu" is a consonant cluster wherever in the word
+        # it falls: quick -> ickquay, squid -> idsquay.
+        #
+        # say.pl1 tested only v = 2, so the pair was recognised at the
+        # start of a word and nowhere else, and squid came out uidsqay.
+        # Fixed here and in pig_latin_.pl1, 26 December 2026.
         my $v = 0;
-        for my $k (0 .. $wl - 1) {
-            if (index($VOWELS, substr($word, $k, 1)) >= 0) { $v = $k + 1; last }
+        my $k = 0;
+        while ($k < $wl) {
+            my $ch = substr($word, $k, 1);
+            if (index($VOWELS, $ch) < 0) { $k++; next }
+            if ($k > 0 && lc($ch) eq 'u'
+                    && lc(substr($word, $k - 1, 1)) eq 'q') {
+                $k++;
+                next;
+            }
+            $v = $k + 1;
+            last;
         }
 
-        # "qu" counts as a consonant: quick -> ickquay.  Only when the u is
-        # itself the first vowel, so squid (v = 3) does not qualify and
-        # comes out uidsqay, exactly as the PL/I leaves it.
-        if ($wl > 1 && $v == 2 && lc(substr($word, 0, 2)) eq 'qu') {
-            $v = 3;
-            $v = 1 if $wl == 2;             # the word is just "qu" -> quay
-        }
+        # A word that is nothing but "qu" has no vowel left once the pair is
+        # taken as a consonant.  say.pl1 made it vowel-initial, giving quay,
+        # and that is kept.
+        $v = 1 if $v == 0 && $wl == 2 && lc($word) eq 'qu';
 
         my $has_lower = ($word =~ /[a-z]/) ? 1 : 0;
 
@@ -266,7 +278,10 @@ sub find_translator {
 
 # --------------------------------------------------------- the say file
 
+use constant DEFAULT_SAY_FILE => '/usr/local/share/say/say.text';
+
 sub say_path_dirs {
+    # Searched in order; the default below is the last word.
     my @d;
     push @d, split /:/, $ENV{SAY_PATH} if $ENV{SAY_PATH};
     if ($ENV{HOME}) {
@@ -293,7 +308,7 @@ sub resolve_say_file {
     for my $dir (say_path_dirs()) {
         return "$dir/say.text" if -f "$dir/say.text";
     }
-    return ($ENV{HOME} ? "$ENV{HOME}/lib/say/say.text" : 'say.text');
+    return DEFAULT_SAY_FILE;
 }
 
 sub read_sayings {
@@ -351,35 +366,46 @@ sub complain {
 }
 
 sub usage {
+    my $default = DEFAULT_SAY_FILE;
     print <<"END";
-Usage: $ME {text} {-control_args}
+usage: $ME [-cprh] [-a name] [-f file] [-s string] [--] [text ...]
 
-  -pig_latin, -pig        put the output through pig Latin
-  -apply NAME, -ap NAME   put the output through a translator
-  -roman, -rn             read a roman numeral argument as a number
-  -count, -ct             report the say file's pathname, sayings and lines
-  -search STR, -srh STR   print every saying containing STR
-  -pathname PATH, -pn     use PATH instead of the default say file
-  -string, -str           treat everything after this as text
-  -help, -h               this
+  -p, --pig-latin         put the output through pig Latin
+  -a, --apply=NAME        put the output through a translator
+  -r, --roman             read a roman numeral argument as a number
+  -c, --count             report the say file's pathname, sayings and lines
+  -s, --search=STRING     print every saying containing STRING
+  -f, --file=PATH         use PATH instead of the default say file
+      --string            treat the rest of the arguments as text
+      --                  same as --string; end of options
+  -h, --help              this
+  -V, --version           version
 
-With no text and no control arguments, prints one saying at random.
+With no text and no options, prints one saying at random.
 A decimal argument is spoken in English: $ME 1985
+With --roman, a roman numeral is too:    $ME --roman MCMLXXXV
 
 Built-in translators: @{[ join ', ', sort keys %BUILTIN ]}
-The say file is found via \$SAY_FILE, then \$SAY_PATH, then
-~/lib/say/say.text.  Translators are found via \$SAY_TRANSLATORS, then
-~/.say/translators, as say_NAME.pl or NAME.pl returning a code ref.
+
+The say file is \$SAY_FILE if set, else say.text in the first of
+\$SAY_PATH, ~/lib/say, ~/.say, /usr/local/share/say, /usr/share/say that
+has one, else $default.
+
+Translators are found in \$SAY_TRANSLATORS then ~/.say/translators, as
+say_NAME.pl or NAME.pl evaluating to a code ref.  --apply MODULE\$SUB
+calls a sub in a Perl module instead.
 END
     exit 0;
 }
 
 # --------------------------------------------------------------- arguments
 #
-# The loop mirrors say.pl1's, including the order of the tests and the
-# asymmetry in the -count consistency check: -count after -pig or -search
-# is refused, but -pig after -count is accepted, because only -count tests
-# the other two.
+# Unix option syntax: long options with two hyphens, --opt=value accepted,
+# single-letter short forms, and -- to end options.  The say.pl1 semantics
+# underneath are unchanged, including the asymmetry in the --count
+# consistency check: --count after --pig-latin or --search is refused, but
+# --pig-latin after --count is accepted, because only --count tests the
+# other two.
 
 my @argv = @ARGV;
 while (@argv) {
@@ -387,42 +413,52 @@ while (@argv) {
 
     if ($string_mode) { push @text, text_arg($arg); next }
 
-    if ($arg eq '-pig_latin' || $arg eq '-pig') {
-        $pig = 1;
-    }
-    elsif ($arg eq '-apply' || $arg eq '-ap') {
-        my $name = shift @argv;
-        complain('Null or missing argument.  -apply') unless defined $name;
-        $applying = 1;
-        my ($cv, $err) = find_translator($name);
-        complain("$err") unless $cv;
-        $apply_entry = $cv;
-    }
-    elsif ($arg eq '-roman' || $arg eq '-rn') {
-        $roman_ok = 1;
-    }
-    elsif ($arg eq '-count' || $arg eq '-ct') {
-        complain("Inconsistent control arguments.  $arg") if $searching || $pig;
-        $num_seen = $counting = 1;
-    }
-    elsif ($arg eq '-string' || $arg eq '-str') {
+    my $val;                                    # from --opt=value
+    if ($arg =~ /\A(--[^=]+)=(.*)\z/s) { ($arg, $val) = ($1, $2) }
+
+    # the argument of an option that takes one
+    my $take = sub {
+        my ($name) = @_;
+        my $v = defined $val ? $val : shift @argv;
+        complain("option $name requires an argument") unless defined $v;
+        return $v;
+    };
+
+    if ($arg eq '--' || $arg eq '--string') {
         $string_mode = 1;
     }
-    elsif ($arg eq '-pathname' || $arg eq '-pn') {
-        my $p = shift @argv;
-        complain('Null or missing argument.  -pathname') unless defined $p;
-        $path_arg = $p;
+    elsif ($arg eq '--pig-latin' || $arg eq '--pig' || $arg eq '-p') {
+        $pig = 1;
     }
-    elsif ($arg eq '-search' || $arg eq '-srh') {
-        complain("Inconsistent control arguments.  $arg") if $counting;
+    elsif ($arg eq '--apply' || $arg eq '-a') {
+        my $name = $take->('--apply');
+        $applying = 1;
+        my ($cv, $err) = find_translator($name);
+        complain($err) unless $cv;
+        $apply_entry = $cv;
+    }
+    elsif ($arg eq '--roman' || $arg eq '-r') {
+        $roman_ok = 1;
+    }
+    elsif ($arg eq '--count' || $arg eq '-c') {
+        complain("inconsistent options: $arg") if $searching || $pig;
+        $num_seen = $counting = 1;
+    }
+    elsif ($arg eq '--file' || $arg eq '--pathname' || $arg eq '-f') {
+        $path_arg = $take->('--file');
+    }
+    elsif ($arg eq '--search' || $arg eq '-s') {
+        complain("inconsistent options: $arg") if $counting;
         $num_seen = 1;
-        my $s = shift @argv;
-        complain('Null or missing argument.  -search') unless defined $s;
         $searching = 1;
-        $search_string = $s;
+        $search_string = $take->('--search');
     }
-    elsif ($arg eq '-help' || $arg eq '-h') {
+    elsif ($arg eq '--help' || $arg eq '-h') {
         usage();
+    }
+    elsif ($arg eq '--version' || $arg eq '-V') {
+        print "$ME $VERSION\n";
+        exit 0;
     }
     else {
         push @text, text_arg($arg);
@@ -431,7 +467,7 @@ while (@argv) {
 
 sub text_arg {
     my ($arg) = @_;
-    complain("Inconsistent control arguments.  $arg") if $num_seen;
+    complain("inconsistent options: $arg") if $num_seen;
 
     # cv_dec_check_: an optionally signed decimal integer, in range for
     # fixed bin (35).  Anything else falls through to literal text.
@@ -442,7 +478,7 @@ sub text_arg {
     }
 
     # PORT: roman numerals have no precedent in say.pl1 -- it calls
-    # cv_dec_check_ and nothing else -- so they are behind -roman rather
+    # cv_dec_check_ and nothing else -- so they are behind --roman rather
     # than detected.  Too many English words are built only from IVXLCDM
     # (MIX, MILD, CIVIL, VIVID, DILL, and the pronoun I) for bare detection
     # to be safe.
