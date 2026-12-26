@@ -13,6 +13,8 @@ abbrev.ksh
 Multics events calendar file:
 calendar.Multics
 
+"say" command in perl: say.pl, say.text
+
 Also see Multics Basic:
 https://github.com/lippard661/MBasic
 
