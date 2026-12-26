@@ -23,6 +23,7 @@
 03/01	Multics MR3.1 (AIM), 1976 (month only)
 03/01	Multics MR7.0, 1979 (month only)
 03/01	Multics MR8.0 (process preservation; ORION support), 1980 (month only)
+03/07	Multics MR12.6f released, with the dps8m simulator, 2017
 03/09	Multics Development Center moved under Software Development Operations (Dressen), 1987
 03/15	Cardiff Joint Computing Centre Multics shut down, 1991
 03/16	Renier memo: 'major commitment' to Multics; OMSD takes responsibility; new hardware (Flower) promised, 1984
@@ -48,22 +49,22 @@
 06/01	Multics MR1.0, the first standard Honeywell release, 1974 (month only)
 06/01	Karger & Schell, 'Multics Security Evaluation: Vulnerability Analysis' (ESD-TR-74-193), 1974 (month only)
 06/01	Multics MR11.0 (B2 security), 1985 (month only)
-06/01	Multics simulator 1.0 released, with MR12.6f, 2017 (month only)
 06/14	The original Multics 'Flag Day' (US Flag Day): all files converted at once from the 1963 ASCII character set to the 1965 revision, the incompatible cutover that gave the jargon term its name, 1966
 06/16	University of Calgary Multics shut down, 1993
 06/26	J. C. R. Licklider dies, 1990
 06/30	Last AFDSC Multics (system Z) shut down, 1992
 07/01	Multics MR4.0 (New Storage System), 1976 (month only)
 07/01	Honeywell tells customers: no new Multics hardware; development to wind down after MR12, 1985 (month only)
-07/01	Multics MR12.7 released for the simulator, 2021 (month only)
 07/01	Project MAC formally begins at MIT, about this date (ARPA contract authorized March 1963), 1963
 07/07	CGI (formerly ACTC) Multics shut down, 2000
 07/12	Fernando J. Corbató dies, aged 93, 2019
 07/13	Robert M. Fano dies, aged 98, 2016
 07/20	Last CTSS machine (the 'red machine') turned off at MIT, 1973
+07/29	Multics MR12.7 released, 2021
 08/01	General Electric selected to supply the GE-645 for Project MAC, 1964 (month only)
 08/01	John Couleur dies, 2007 (month only)
 08/15	DoD 'Orange Book' (Trusted Computer System Evaluation Criteria, CSC-STD-001-83) published, 1983
+08/18	Multics MR12.8 released, coordinated by Eric Swenson, 2023
 08/29	Multics MR11 awarded the Orange Book B2 rating by NCSC, 1985
 08/31	Software Technologies and Multics Support (STMS) chartered; Opus (VS3) under Gintell, 1987
 09/01	MIT Multics on the ARPANET as host #6, 1971 (month only)
@@ -93,12 +94,12 @@
 11/01	Bell Telephone Laboratories joins the Multics project with MIT and GE, 1964 (month only)
 11/01	System M (Phoenix) 'H6090'/early 6180 installed; MIT 6180 installed, 1972 (month only)
 11/01	Multics MR12.2 (TCP/IP support), 1988 (month only)
-11/01	Multics MR12.5, 1992 (month only)
-11/01	Multics source released as open source at MIT, courtesy of Bull HN, 2007 (month only)
+11/01	Multics MR12.5, the final Bull HN release, 1992 (month only)
 11/01	Harry Reed's simulator boots Multics MR12.5, 2014 (month only)
 11/01	Multics simulator 3.0 released, 2022 (month only)
 11/04	Honeywell creates Multics Operations (Meyer memo), 1983
 11/12	Clingen plan: Multics development and support move to Phoenix, 1985
+11/14	Multics made open source by Bull SAS: MR12.5 source given to MIT under a BSD-style license, 2007
 11/16	R. M. Tanner, 'The Multics Challenge' memo, 1983
 11/17	Meyer letter: strategic products are GCOS 6, 7, 8 and UNIX, 1987
 11/28	Honeywell System M (Phoenix) shut down, 1993
@@ -112,6 +113,7 @@
 12/01	Multics MR12.4, 1990 (month only)
 12/01	ACSAC 30 keynote panel 'Multics: Before, During, After' (Sibert, Schell, Van Vleck, Lipner), 2014 (month only)
 12/01	Charlie Clingen dies, 2022 (month only)
+12/04	Multics MR12.9 released, coordinated by Eric Swenson, 2026
 12/11	Honeywell CNO Multics shut down, 1987
 12/20	Bull announces ACTC will take over worldwide Multics support and development, 1988
 12/22	McDonnell Douglas Multics shut down, 1995
