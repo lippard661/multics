@@ -1,0 +1,182 @@
+:Info: unix_calendar: unix_cal:  2026-12-26  unix_calendar, unix_cal
+
+
+Syntax as a command:  unix_calendar {-control_args}
+
+
+Function:  prints the entries in your calendar file whose date is today
+or tomorrow.  On Friday, Friday through Monday are printed, so that
+nothing falling at a weekend is missed.
+
+This is the reminder service of OpenBSD's calendar(1), not the printed
+month page produced by the calendar command of this system.  The two
+have nothing to do with one another beyond the name, and the date
+grammar below is calendar(1)'s rather than the one accepted by
+convert_date_to_binary_.
+
+Calendar files may be segments or components of archives.
+
+
+Control arguments:
+-after N, -af N, -A N
+   also prints the entries for the next N days.  Given alone, the
+   window runs from today forward and the usual tomorrow and
+   Friday-to-Monday rules do not apply.
+-before N, -bef N, -B N
+   also prints the entries for the previous N days.
+-pathname PATH, -pn PATH, -f PATH
+   reads PATH instead of the default calendar.  PATH may name an
+   archive component, as in
+   >udd>Multics>Lippard>Lippard.calendars.archive::Lippard.calendar
+-archive PATH, -ar PATH
+   also searches the archive PATH for included files.  May be given
+   more than once, up to eight times, and the archives are searched in
+   the order given.  PATH is opened when the argument is read, so an
+   archive that is not there is reported at once rather than being
+   passed over when an included name is looked for.
+-date DATE, -dt DATE, -t DATE
+   treats DATE as today.  DATE must be acceptable to
+   convert_date_to_binary_ (see date_time_strings.gi.info), so it is
+   more liberal than calendar(1)'s -t, which takes digits only.
+-weekday, -wd, -w
+   prints the three-letter day name in front of each entry.
+-help, -h
+   prints a summary of these.
+
+
+Notes:  with no -pathname, the calendar read is the segment
+PersonID.calendar in the home directory given by user_info_$homedir,
+where PersonID is the first component of your user identifier.  The
+files it includes may be segments or archive components anywhere.
+
+An entry is a line holding a date, a tab, and a description; a line
+with no tab is not an entry and is not printed.  A line that begins
+with a tab continues the description of the entry above it, and is
+printed when that entry is.
+
+
+Notes on the date grammar:  the date is the text before the first tab.
+A slash separates its parts as a blank does, so 6/15 and "6 15" are
+the same date.
+
+   02/21                month 2, day 21
+   6/15                 two numbers are the month, then the day
+   Jun. 15              a month name and a day, in either order
+   15 June
+   June                 a month alone is the first of that month
+   Thursday             a weekday alone is that day of every week
+   15 *                 an asterisk for the month means every month,
+   * 15                 written on either side of the day
+   05/ThuFirst          the first Thursday in May
+   May Sun+2            the second Sunday in May
+   04/SunLast           the last Sunday in April
+   Easter               Easter
+   Easter-2             two days before Easter
+
+Month and weekday names may be written in full or as their first three
+letters, in any case, and a trailing period or comma is ignored.  An
+ordinal may be written as a word (First, Second, Third, Fourth, Fifth,
+Last) or as a signed number from -4 to +5, where -1 and Last are the
+same.  An ordinal with no month applies in every month.
+
+
+Notes on the preprocessor:  the file is read through the subset of the
+C preprocessor that the shared calendar files use.
+
+   #include <name>      reads name as well, at that point
+   #include "name"
+   #define SYMBOL       records SYMBOL as defined
+   #ifndef SYMBOL       skips to the matching #endif if SYMBOL is
+                        defined
+   #ifdef SYMBOL        skips to the matching #endif if it is not
+   #endif
+
+Comments written between slash-asterisk and asterisk-slash are removed
+before the date is read, and may span lines.  Empty lines are ignored.
+Includes may be nested eight deep.
+
+
+Notes on included names:  an included name may be a bare entryname,
+an archive component written archive::component, or either of those
+with a directory in front.
+
+   #include <calendar.world>
+   #include <public.calendars.archive::calendar.world>
+   #include <>udd>Multics>Lippard>cals.archive::calendar.family>
+
+A name carrying a directory is taken exactly as written and no search
+is made.  A name without one is looked for in these places in turn,
+and the first that can be read wins:
+
+1. The archive the including file came out of, if it came out of one
+   and the name has no component of its own.  So a set of calendars
+   kept together in one archive includes its own members by bare name.
+2. The directory of the including file.
+3. Each archive given by -archive, if the name has no component of its
+   own.  This is what lets a calendar file written for Unix, whose
+   includes are bare names, find them in an archive unaltered.
+4. The calendar search list.
+5. The home directory.
+
+The calendar search list is an ordinary Multics search list named
+calendar, so
+
+   add_search_paths calendar >udd>Multics>Lippard >site>calendars
+
+makes those directories searched at step 4.  print_search_paths
+calendar shows the list and delete_search_paths removes from it; see
+search_paths.gi.info.  The /usr/share/calendar of a Unix system has no
+equivalent here, and the search list is what takes its place.
+
+
+Notes on access:  an archive is one segment, and access is granted on
+the segment, so anyone who can read any component of an archive can
+read all of them.  Keeping the calendars that others may see in one
+archive, and the rest in another, is therefore the way to divide them:
+give the first r access for *.*.* and leave the second with none.
+Access cannot be given on a single component of an archive.
+
+Remember that the components of an archive are not updated in place.
+Editing a calendar in an archive means extracting the component,
+changing it, and replacing it with the archive command.
+
+
+Notes on diagnostics:  when an included name cannot be found
+anywhere, the message names the file that included it and lists the
+places that were searched, in the order they were searched, so that a
+mistyped -archive or an unset search list shows itself:
+
+   unix_calendar: Entry not found.  Cannot find calendar.family
+      included by >udd>Multics>Lippard>Lippard.calendar.
+   Looked in >udd>Multics>Lippard,
+      >udd>Multics>Lippard>calendar.public.archive, the calendar
+      search list.
+
+
+Notes on what is not implemented:  calendar(1)'s -a, which reads every
+user's calendar and mails each the result, is not provided; neither is
+-b, nor the LANG and BODUN assignments that select the Cyrillic date
+rules, nor CALENDAR=Julian, nor Paskha for Orthodox Easter.  A line
+assigning any of these is treated as an entry with no tab and is
+therefore ignored rather than refused.
+
+Entries are printed in the order the files give them, so an entry from
+an included file appears before the entries of the file that includes
+it, whatever their dates.  This is what the preprocessor does, and it
+is not sorted afterwards.
+
+
+Examples:
+   unix_calendar
+      prints today's and tomorrow's entries.
+
+   unix_calendar -A 7 -w
+      prints the next week, with the day name before each entry.
+
+   unix_cal -ar >udd>Multics>Lippard>public.calendars.archive
+      reads PersonID.calendar and finds the bare names it includes in
+      that archive, leaving the calendar file itself unaltered.
+
+   add_search_paths calendar >site>calendars
+   unix_cal
+      the same, for calendars kept as segments in a shared directory.

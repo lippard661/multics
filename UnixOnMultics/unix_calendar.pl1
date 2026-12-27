@@ -1,0 +1,1184 @@
+/* unix_calendar: a reminder service in the style of OpenBSD calendar(1).
+   Written 26 December 2026 by Claude Opus 5 for Jim Lippard. */
+
+/* Reads PersonID.calendar in the home directory and prints the lines whose
+   date field names today or tomorrow.  On Friday, Friday through Monday.
+
+   The date grammar is calendar(1)'s, not Multics':
+
+	02/21		month 2, day 21
+	6/15		two numbers are month then day
+	Jun. 15		a month name and a day, either order
+	15 June
+	June		a month with no day is the first of that month
+	Thursday	a weekday with no month is that day every week
+	15 *		an asterisk for the month means every month, and may
+			be written on either side of the day
+	05/ThuFirst	the first Thursday in May
+	May Sun+2	the second Sunday in May
+	04/SunLast	the last Sunday in April
+	Easter		Easter, optionally +N or -N days
+
+   The file is preprocessed for the subset of cpp that the shared calendar
+   files use: #include of a name in angle brackets or quotes, #ifdef,
+   #ifndef, #define, #endif, and comments in the PL/I and C style.  Lines
+   with no tab are not printed; a line beginning with a tab continues the
+   description above it.
+
+   Not implemented, and refused rather than ignored where they would change
+   the output: calendar(1)'s -a (mail every user's calendar, which wants the
+   mail system and a daemon), -b and the BODUN and LANG assignments for
+   Cyrillic calendars, CALENDAR=Julian, and Paskha for Orthodox Easter. */
+
+unix_calendar:
+unix_cal:
+     procedure options (variable);
+
+	dcl     ME		 char (13) internal static options (constant)
+				 init ("unix_calendar");
+
+/* arguments */
+
+	dcl     (nargs, argx)	 fixed bin;
+	dcl     ap		 ptr;
+	dcl     al		 fixed bin (21);
+	dcl     arg		 char (al) based (ap);
+	dcl     code		 fixed bin (35);
+
+	dcl     (n_after, n_before)	 fixed bin;
+	dcl     (weekday_sw, date_given, path_given) bit (1) aligned;
+	dcl     ok			 bit (1) aligned;
+	dcl     arch_ptr		 ptr;
+
+/* the calendar file */
+
+	dcl     dir		 char (168);
+	dcl     ent		 char (32);
+	dcl     comp		 char (32);	/* an archive component, or ""	*/
+
+	dcl     MAX_ARCHIVES		 fixed bin internal static options (constant)
+				 init (8);
+	dcl     n_archives		 fixed bin;
+	dcl     1 archive		 (MAX_ARCHIVES),
+		2 adir		 char (168),
+		2 aent		 char (32);
+	dcl     home_dir		 char (168);
+	dcl     person		 char (32);
+	dcl     project		 char (32);		/* wanted only because	*/
+	dcl     account		 char (32);		/* whoami returns them	*/
+
+/* today, and the window of days to report */
+
+	dcl     clk		 fixed bin (71);
+	dcl     (month, day, year, dow) fixed bin;
+	dcl     (today, lo, hi, dnum)	 fixed bin (35);
+
+	dcl     MAX_WINDOW		 fixed bin internal static options (constant)
+				 init (400);
+	dcl     n_window		 fixed bin;
+	dcl     1 window		 (MAX_WINDOW),
+		2 daynum		 fixed bin (35),
+		2 wyear		 fixed bin,
+		2 wmonth		 fixed bin,
+		2 wday		 fixed bin,
+		2 wdow		 fixed bin;
+
+/* the #define symbols, shared across every file of one run */
+
+	dcl     MAX_SYMS		 fixed bin internal static options (constant)
+				 init (64);
+	dcl     n_syms		 fixed bin;
+	dcl     syms		 (MAX_SYMS) char (64) varying;
+
+	dcl     in_comment		 bit (1) aligned;	/* a comment left open above	*/
+	dcl     last_hit		 bit (1) aligned;	/* did the entry above us print?	*/
+
+	dcl     MAX_DEPTH		 fixed bin internal static options (constant)
+				 init (8);
+
+/* names */
+
+	dcl     MONTH_NAMES		 (12) char (9) varying internal static
+				 options (constant) init
+				 ("january", "february", "march", "april",
+				 "may", "june", "july", "august", "september",
+				 "october", "november", "december");
+	dcl     DAY_NAMES		 (7) char (9) varying internal static
+				 options (constant) init
+				 ("monday", "tuesday", "wednesday", "thursday",
+				 "friday", "saturday", "sunday");
+	dcl     DAY_ABBREV		 (7) char (3) internal static
+				 options (constant) init
+				 ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat",
+				 "Sun");
+	dcl     ORD_NAMES		 (6) char (6) varying internal static
+				 options (constant) init
+				 ("first", "second", "third", "fourth",
+				 "fifth", "last");
+	dcl     ORD_VALUES		 (6) fixed bin internal static
+				 options (constant) init
+				 (1, 2, 3, 4, 5, -1);
+
+	dcl     DIGITS		 char (10) internal static options (constant)
+				 init ("0123456789");
+	dcl     LOWER		 char (26) internal static options (constant)
+				 init ("abcdefghijklmnopqrstuvwxyz");
+	dcl     UPPER		 char (26) internal static options (constant)
+				 init ("ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+
+	dcl     (NL, TAB)		 char (1);
+
+/* what a parsed date field says */
+
+	dcl     SPEC_NONE		 fixed bin internal static options (constant)
+				 init (0);
+	dcl     SPEC_MD		 fixed bin internal static options (constant)
+				 init (1);		/* a month and a day		*/
+	dcl     SPEC_DAY		 fixed bin internal static options (constant)
+				 init (2);		/* a day of every month		*/
+	dcl     SPEC_DOW		 fixed bin internal static options (constant)
+				 init (3);		/* a weekday, every week	*/
+	dcl     SPEC_NTH		 fixed bin internal static options (constant)
+				 init (4);		/* the nth weekday of a month	*/
+	dcl     SPEC_EASTER		 fixed bin internal static options (constant)
+				 init (5);
+
+	dcl     (spec_kind, spec_month, spec_day, spec_dow, spec_ord) fixed bin;
+	dcl     spec_offset		 fixed bin;
+
+	dcl     (byte, clock, divide, hbound, index, length, ltrim, min, mod,
+	        null, rtrim, search, substr, translate, verify) builtin;
+
+	dcl     cleanup		 condition;
+
+	dcl     com_err_		 entry options (variable);
+	dcl     convert_date_to_binary_ entry (char (*), fixed bin (71),
+				 fixed bin (35));
+	dcl     cu_$arg_count	 entry (fixed bin, fixed bin (35));
+	dcl     cu_$arg_ptr		 entry (fixed bin, ptr, fixed bin (21),
+				 fixed bin (35));
+	dcl     cv_dec_check_	 entry (char (*), fixed bin (35))
+				 returns (fixed bin (35));
+	dcl     decode_clock_value_$date_time entry (fixed bin (71), fixed bin,
+				 fixed bin, fixed bin, fixed bin, fixed bin,
+				 fixed bin, fixed bin (71), fixed bin,
+				 char (4), fixed bin (35));
+	dcl     expand_pathname_$component entry (char (*), char (*), char (*),
+				 char (*), fixed bin (35));
+	dcl     initiate_file_$component entry (char (*), char (*), char (*),
+				 bit (*), ptr, fixed bin (24), fixed bin (35));
+	dcl     search_paths_$find_dir entry (char (*), ptr, char (*),
+				 char (*), char (*), fixed bin (35));
+	dcl     pathname_$component	 entry (char (*), char (*), char (*))
+				 returns (char (194));
+	dcl     ioa_		 entry options (variable);
+	dcl     terminate_file_	 entry (ptr, fixed bin (24), bit (*),
+				 fixed bin (35));
+	dcl     user_info_$homedir	 entry (char (*));
+	dcl     user_info_$whoami	 entry (char (*), char (*), char (*));
+
+	dcl     error_table_$badopt	 fixed bin (35) ext static;
+	dcl     error_table_$bad_conversion fixed bin (35) ext static;
+	dcl     error_table_$noarg	 fixed bin (35) ext static;
+	dcl     error_table_$noentry	 fixed bin (35) ext static;
+
+/* initialization */
+
+	NL = byte (10);
+	TAB = byte (9);
+
+	n_after, n_before = -1;			/* neither given		*/
+	weekday_sw, date_given, path_given = "0"b;
+	in_comment, last_hit = "0"b;
+	n_syms, n_archives = 0;
+	dir, ent, comp = "";
+
+	call cu_$arg_count (nargs, code);
+	if code ^= 0 then do;
+		call com_err_ (code, ME);
+		return;
+	     end;
+
+/* arguments */
+
+	do argx = 1 to nargs;
+	     call cu_$arg_ptr (argx, ap, al, code);
+	     if code ^= 0 then do;
+		     call com_err_ (code, ME);
+		     return;
+		end;
+
+	     if arg = "-after" | arg = "-af" | arg = "-A" then do;
+		     call number_arg ("-after", n_after);
+		     if n_after < 0 then return;
+		end;
+
+	     else if arg = "-before" | arg = "-bef" | arg = "-B" then do;
+		     call number_arg ("-before", n_before);
+		     if n_before < 0 then return;
+		end;
+
+	     else if arg = "-pathname" | arg = "-pn" | arg = "-f" then do;
+		     argx = argx + 1;
+		     call cu_$arg_ptr (argx, ap, al, code);
+		     if code ^= 0 then do;
+			     call com_err_ (error_table_$noarg, ME, "-pathname");
+			     return;
+			end;
+		     call expand_pathname_$component (arg, dir, ent, comp, code);
+		     if code ^= 0 then do;
+			     call com_err_ (code, ME, "^a", arg);
+			     return;
+			end;
+		     path_given = "1"b;
+		end;
+
+	     else if arg = "-archive" | arg = "-ar" then do;
+		     argx = argx + 1;
+		     call cu_$arg_ptr (argx, ap, al, code);
+		     if code ^= 0 then do;
+			     call com_err_ (error_table_$noarg, ME, "-archive");
+			     return;
+			end;
+		     if n_archives >= MAX_ARCHIVES then do;
+			     call com_err_ (0, ME,
+				  "No more than ^d archives may be searched.",
+				  MAX_ARCHIVES);
+			     return;
+			end;
+		     n_archives = n_archives + 1;
+		     call expand_pathname_$component (arg,
+			  archive (n_archives).adir,
+			  archive (n_archives).aent, (""), code);
+		     if code ^= 0 then do;
+			     call com_err_ (code, ME, "^a", arg);
+			     return;
+			end;
+
+/* The archive has to be there now.  Accepting a name that cannot be read
+   and skipping it quietly later turns a mistyped -archive into a report
+   that some component is missing, which says nothing about the real
+   fault.  Opening it once here costs one initiate and one terminate. */
+
+		     arch_ptr = null ();
+		     call initiate_file_$component (archive (n_archives).adir,
+			  archive (n_archives).aent, "", R_ACCESS, arch_ptr, (0),
+			  code);
+		     if code ^= 0 then do;
+			     call com_err_ (code, ME, "^a",
+				  pathname_$component (archive (n_archives).adir,
+				  archive (n_archives).aent, ""));
+			     return;
+			end;
+		     call terminate_file_ (arch_ptr, 0, TERM_FILE_TERM, (0));
+		end;
+
+	     else if arg = "-date" | arg = "-dt" | arg = "-t" then do;
+		     argx = argx + 1;
+		     call cu_$arg_ptr (argx, ap, al, code);
+		     if code ^= 0 then do;
+			     call com_err_ (error_table_$noarg, ME, "-date");
+			     return;
+			end;
+		     call convert_date_to_binary_ ((arg), clk, code);
+		     if code ^= 0 then do;
+			     call com_err_ (code, ME, "^a", arg);
+			     return;
+			end;
+		     date_given = "1"b;
+		end;
+
+	     else if arg = "-weekday" | arg = "-wd" | arg = "-w" then
+		weekday_sw = "1"b;
+
+	     else if arg = "-help" | arg = "-h" then do;
+		     call ioa_ ("Syntax:  ^a {-control_args}", ME);
+		     call ioa_ ("  -after N, -af N, -A N     also the next N days");
+		     call ioa_ ("  -before N, -bef N, -B N   also the previous N days");
+		     call ioa_ ("  -pathname PATH, -pn, -f   read PATH instead of Person.calendar");
+	     call ioa_ ("  -archive PATH, -ar PATH   also search the archive PATH for includes");
+		     call ioa_ ("  -date DATE, -dt, -t       treat DATE as today");
+		     call ioa_ ("  -weekday, -wd, -w         print the day name before each line");
+		     return;
+		end;
+
+	     else do;
+		     call com_err_ (error_table_$badopt, ME, "^a", arg);
+		     return;
+		end;
+	end;
+
+/* where the calendar lives */
+
+	call user_info_$whoami (person, project, account);
+	call user_info_$homedir (home_dir);
+	if ^path_given then do;
+		dir = home_dir;
+		ent = rtrim (person) || ".calendar";
+		comp = "";
+	     end;
+
+/* today, and the window */
+
+	if ^date_given then clk = clock ();
+	call decode_clock_value_$date_time (clk, month, day, year, (0), (0),
+	     (0), (0), dow, "", code);
+	if code ^= 0 then do;
+		call com_err_ (code, ME, "Decoding the clock value.");
+		return;
+	     end;
+	if year < 1901 | year > 2200 then do;		/* the day arithmetic below
+						   assumes a positive era	*/
+		call com_err_ (error_table_$bad_conversion, ME,
+		     "^d is outside 1901-2200.", year);
+		return;
+	     end;
+
+	today = days_from_civil (year, month, day);
+
+	if n_after < 0 & n_before < 0 then do;		/* neither given		*/
+		lo = today;
+		if dow = 5				/* Friday: through Monday	*/
+		then hi = today + 3;
+		else hi = today + 1;
+	     end;
+	else do;
+		lo = today;
+		hi = today;
+		if n_after > 0 then hi = today + n_after;
+		if n_before > 0 then lo = today - n_before;
+	     end;
+
+	if hi - lo + 1 > MAX_WINDOW then do;
+		call com_err_ (0, ME,
+		     "The window is ^d days; no more than ^d are reported.",
+		     hi - lo + 1, MAX_WINDOW);
+		return;
+	     end;
+
+	n_window = 0;
+	do dnum = lo to hi;
+	     n_window = n_window + 1;
+	     window (n_window).daynum = dnum;
+	     call civil_from_days (dnum, window (n_window).wyear,
+		window (n_window).wmonth, window (n_window).wday);
+	     window (n_window).wdow = dow_of (dnum);
+	end;
+
+/* read it */
+
+	ok = process (dir, ent, comp, 1, "1"b);
+
+	return;
+
+/* number_arg: the argument of -after or -before */
+
+number_arg:
+     procedure (P_name, P_value);
+
+	dcl     P_name		 char (*);
+	dcl     P_value		 fixed bin;
+	dcl     n			 fixed bin (35);
+
+	argx = argx + 1;
+	call cu_$arg_ptr (argx, ap, al, code);
+	if code ^= 0 then do;
+		call com_err_ (error_table_$noarg, ME, "^a", P_name);
+		P_value = -1;
+		return;
+	     end;
+	n = cv_dec_check_ (arg, code);
+	if code ^= 0 | n < 0 then do;
+		call com_err_ (error_table_$bad_conversion, ME, "^a ^a",
+		     P_name, arg);
+		P_value = -1;
+		return;
+	     end;
+	P_value = n;
+
+     end number_arg;
+
+/* process: one calendar file, and the files it includes.  Recursive.
+
+   Returns "1"b if the file was opened and read.  P_report asks for a
+   message when it cannot be opened; a caller that is trying candidates
+   in turn passes "0"b and looks at the value instead. */
+
+process:
+     procedure (P_dir, P_ent, P_comp, P_depth, P_report)
+	 returns (bit (1) aligned) recursive;
+
+	dcl     P_dir		 char (*);
+	dcl     P_ent		 char (*);
+	dcl     P_comp		 char (*);
+	dcl     P_depth		 fixed bin;
+	dcl     P_report		 bit (1) aligned;
+
+	dcl     file_ptr		 ptr;
+	dcl     bit_count		 fixed bin (24);
+	dcl     file_len		 fixed bin (21);
+	dcl     file		 char (file_len) based (file_ptr);
+
+	dcl     (i, j, eol)		 fixed bin (21);
+	dcl     line		 char (512) varying;
+	dcl     work		 char (512) varying;
+	dcl     stripped		 char (512) varying;
+	dcl     field		 char (64) varying;
+	dcl     word		 char (64) varying;
+	dcl     rest		 char (256) varying;
+
+	dcl     n_cond		 fixed bin;
+	dcl     cond_skip		 (32) bit (1) aligned;
+	dcl     skipping		 bit (1) aligned;
+	dcl     (k, w)		 fixed bin;
+	dcl     ec		 fixed bin (35);
+
+	if P_depth > MAX_DEPTH then do;
+		call com_err_ (0, ME,
+		     "Includes are nested more than ^d deep at ^a.",
+		     MAX_DEPTH, rtrim (P_ent));
+		return ("0"b);
+	     end;
+
+	file_ptr = null ();
+	call initiate_file_$component (P_dir, P_ent, P_comp, R_ACCESS,
+	     file_ptr, bit_count, ec);
+	if ec ^= 0 then do;
+		if P_report
+		then call com_err_ (ec, ME, "^a",
+			  pathname_$component (P_dir, P_ent, P_comp));
+		return ("0"b);
+	     end;
+	on cleanup call terminate_file_ (file_ptr, 0, TERM_FILE_TERM, (0));
+
+	file_len = divide (bit_count, 9, 21, 0);
+	n_cond = 0;
+
+	i = 1;
+	do while (i <= file_len);
+	     eol = index (substr (file, i), NL);
+	     if eol = 0
+	     then do;
+		     line = substr (file, i);
+		     i = file_len + 1;
+		end;
+	     else do;
+		     if eol = 1
+		     then line = "";
+		     else line = substr (file, i, eol - 1);
+		     i = i + eol;
+		end;
+
+/* comments, in either style, possibly spanning lines */
+
+	     work = line;
+	     if in_comment then do;
+		     k = index (work, "*" || "/");
+		     if k = 0 then go to NEXT_LINE;
+		     work = substr (work, k + 2);
+		     in_comment = "0"b;
+		end;
+	     do while ("1"b);
+		k = index (work, "/" || "*");
+		if k = 0 then go to NO_MORE_COMMENTS;
+		w = index (substr (work, k + 2), "*" || "/");
+		if w = 0 then do;
+			work = substr (work, 1, k - 1);
+			in_comment = "1"b;
+			go to NO_MORE_COMMENTS;
+		     end;
+		work = substr (work, 1, k - 1) || substr (work, k + w + 3);
+	     end;
+NO_MORE_COMMENTS:
+
+	     skipping = "0"b;
+	     do k = 1 to min (n_cond, hbound (cond_skip, 1));
+		if cond_skip (k) then skipping = "1"b;
+	     end;
+
+	     stripped = ltrim (rtrim (work));
+
+/* preprocessor lines */
+
+	     if length (stripped) > 0 then
+		if substr (stripped, 1, 1) = "#" then do;
+			rest = ltrim (substr (stripped, 2));
+			word = lowercase (first_word (rest));
+			rest = ltrim (after_word (rest));
+
+			if word = "ifndef" then do;
+				n_cond = n_cond + 1;
+				if n_cond <= hbound (cond_skip, 1)
+				then cond_skip (n_cond) = defined (first_word (rest));
+			     end;
+			else if word = "ifdef" then do;
+				n_cond = n_cond + 1;
+				if n_cond <= hbound (cond_skip, 1)
+				then cond_skip (n_cond) = ^defined (first_word (rest));
+			     end;
+			else if word = "endif" then do;
+				if n_cond > 0 then n_cond = n_cond - 1;
+			     end;
+			else if word = "define" then do;
+				if ^skipping then call define (first_word (rest));
+			     end;
+			else if word = "include" then do;
+				if ^skipping then
+				     call include_file (rest, P_dir, P_ent, P_comp,
+					P_depth);
+			     end;
+			go to NEXT_LINE;
+		     end;
+
+	     if skipping then go to NEXT_LINE;
+	     if length (work) = 0 then go to NEXT_LINE;
+
+/* a leading tab continues the description above */
+
+	     if substr (work, 1, 1) = TAB then do;
+		     if last_hit then call put_line (work, 0);
+		     go to NEXT_LINE;
+		end;
+
+	     j = index (work, TAB);
+	     if j = 0 then do;			/* no tab: not an entry	*/
+		     last_hit = "0"b;
+		     go to NEXT_LINE;
+		end;
+
+	     field = ltrim (rtrim (substr (work, 1, j - 1)));
+	     call parse_field (field);
+	     last_hit = "0"b;
+	     do k = 1 to n_window;
+		if spec_matches (k) then do;
+			last_hit = "1"b;
+			call put_line (work, window (k).wdow);
+			go to NEXT_LINE;
+		     end;
+	     end;
+
+NEXT_LINE:
+	end;
+
+	revert cleanup;
+	call terminate_file_ (file_ptr, 0, TERM_FILE_TERM, (0));
+	return ("1"b);
+
+     end process;
+
+/* put_line: one matched line, with the weekday if asked for */
+
+put_line:
+     procedure (P_line, P_dow);
+
+	dcl     P_line		 char (*) varying;
+	dcl     P_dow		 fixed bin;
+
+	if weekday_sw & P_dow > 0
+	then call ioa_ ("^a ^a", DAY_ABBREV (P_dow), (P_line));
+	else call ioa_ ("^a", (P_line));
+
+     end put_line;
+
+/* include_file: #include <name> or #include "name" */
+
+/* include_file: #include <name> or #include "name".
+
+   The name may be a bare entryname, an archive component written
+   archive::component, or either of those with a directory in front, so a
+   calendar kept in an archive is included by naming it:
+
+	#include <public.calendars.archive::calendar.world>
+	#include <>udd>Multics>Lippard>cals.archive::calendar.family>
+
+   A name with no directory is looked for in several places in turn, the
+   calendar search list among them.  Set that list with, for example,
+
+	add_search_paths calendar >udd>Multics>Lippard >site>calendars
+
+   An archive is one segment and access is granted on the segment, so every
+   component of an archive can be read by anyone who can read any of it.
+   That is the reason for keeping the calendars others may see in one
+   archive and the rest in another. */
+
+include_file:
+     procedure (P_rest, P_dir, P_ent, P_comp, P_depth) recursive;
+
+	dcl     P_rest		 char (*) varying;
+	dcl     P_dir		 char (*);
+	dcl     P_ent		 char (*);	/* the including file	*/
+	dcl     P_comp		 char (*);	/* its component, or ""	*/
+	dcl     P_depth		 fixed bin;
+	dcl     nm		 char (194) varying;
+	dcl     idir		 char (168);
+	dcl     ient		 char (32);
+	dcl     icomp		 char (32);
+	dcl     sdir		 char (168);
+	dcl     places		 char (512) varying;
+	dcl     c			 char (1);
+	dcl     k			 fixed bin;
+	dcl     ec2		 fixed bin (35);
+
+	nm = ltrim (rtrim (P_rest));
+	if length (nm) = 0 then return;
+	c = substr (nm, 1, 1);
+	if c = "<" | c = """" then nm = substr (nm, 2);
+	if length (nm) > 0 then do;
+	     c = substr (nm, length (nm), 1);
+	     if c = ">" | c = """" then nm = substr (nm, 1, length (nm) - 1);
+	end;
+	nm = ltrim (rtrim (nm));
+	if length (nm) = 0 then return;
+
+/* A name carrying a directory is taken exactly as written.  Stripping the
+   closing angle bracket above is unambiguous: a Multics pathname cannot end
+   with a >, so the last > of #include <path> is always the delimiter and
+   never part of the path. */
+
+	if index (nm, ">") ^= 0 then do;
+	     call expand_pathname_$component ((nm), idir, ient, icomp, ec2);
+	     if ec2 ^= 0 then do;
+		  call com_err_ (ec2, ME, "^a included by ^a", nm,
+		       pathname_$component (P_dir, P_ent, P_comp));
+		  return;
+		end;
+	     ok = process (idir, ient, icomp, P_depth + 1, "1"b);
+	     return;
+	  end;
+
+/* No directory.  Split a bare archive::component, then look in turn. */
+
+	k = index (nm, "::");
+	if k ^= 0 then do;
+	     ient = substr (nm, 1, k - 1);
+	     icomp = substr (nm, k + 2);
+	  end;
+	else do;
+	     ient = nm;
+	     icomp = "";
+	  end;
+
+/* 1.  The archive the including file came out of, so a set of calendars
+       kept together includes its own members by bare name. */
+
+	if icomp = "" & P_comp ^= "" then
+	     if process (P_dir, P_ent, (ient), P_depth + 1, "0"b) then return;
+
+/* 2.  The directory of the including file. */
+
+	if process (P_dir, (ient), (icomp), P_depth + 1, "0"b) then return;
+
+/* 3.  Each archive given by -archive, for a name with no component of its
+       own, so unmodified calendar files that include bare names find them
+       in an archive without being rewritten. */
+
+	if icomp = "" then
+	     do k = 1 to n_archives;
+		if process (archive (k).adir, archive (k).aent, (ient),
+		     P_depth + 1, "0"b) then return;
+	     end;
+
+/* 4.  The calendar search list. */
+
+	sdir = "";
+	call search_paths_$find_dir ("calendar", null (), (ient), P_dir, sdir,
+	     ec2);
+	if ec2 = 0 & sdir ^= "" then
+	     if process (sdir, (ient), (icomp), P_depth + 1, "0"b) then return;
+
+/* 5.  The home directory. */
+
+	if P_dir ^= home_dir then
+	     if process (home_dir, (ient), (icomp), P_depth + 1, "0"b)
+	     then return;
+
+/* Nowhere.  Say where it looked, in the order it looked, so that a
+   mistyped -archive or a missing search list shows itself. */
+
+	places = "";
+	if icomp = "" & P_comp ^= "" then
+	     places = "the archive " || rtrim (P_ent) || ", ";
+	places = places || rtrim (P_dir);
+	do k = 1 to n_archives;
+	     places = places || ", " || rtrim (pathname_$component (
+		  archive (k).adir, archive (k).aent, ""));
+	end;
+	places = places || ", the calendar search list";
+	if P_dir ^= home_dir then
+	     places = places || ", and " || rtrim (home_dir);
+
+	call com_err_ (error_table_$noentry, ME,
+	     "Cannot find ^a included by ^a.^/Looked in ^a.", nm,
+	     pathname_$component (P_dir, P_ent, P_comp), places);
+
+     end include_file;
+
+/* the #define symbols */
+
+define:
+     procedure (P_sym);
+
+	dcl     P_sym		 char (*) varying;
+
+	if length (P_sym) = 0 then return;
+	if defined (P_sym) then return;
+	if n_syms >= MAX_SYMS then return;
+	n_syms = n_syms + 1;
+	syms (n_syms) = P_sym;
+
+     end define;
+
+defined:
+     procedure (P_sym) returns (bit (1) aligned);
+
+	dcl     P_sym		 char (*) varying;
+	dcl     k			 fixed bin;
+
+	do k = 1 to n_syms;
+	     if syms (k) = P_sym then return ("1"b);
+	end;
+	return ("0"b);
+
+     end defined;
+
+/* first_word, after_word: split on blanks and tabs */
+
+first_word:
+     procedure (P_s) returns (char (64) varying);
+
+	dcl     P_s		 char (*) varying;
+	dcl     k			 fixed bin;
+
+	k = search (P_s, " " || TAB);
+	if k = 0 then return (P_s);
+	return (substr (P_s, 1, k - 1));
+
+     end first_word;
+
+after_word:
+     procedure (P_s) returns (char (256) varying);
+
+	dcl     P_s		 char (*) varying;
+	dcl     k			 fixed bin;
+
+	k = search (P_s, " " || TAB);
+	if k = 0 then return ("");
+	return (substr (P_s, k));
+
+     end after_word;
+
+lowercase:
+     procedure (P_s) returns (char (64) varying);
+
+	dcl     P_s		 char (*) varying;
+
+	return (translate (P_s, LOWER, UPPER));
+
+     end lowercase;
+
+/* parse_field: read a date field into the spec_ variables */
+
+parse_field:
+     procedure (P_field);
+
+	dcl     P_field		 char (*) varying;
+	dcl     s			 char (64) varying;
+	dcl     (t1, t2)		 char (32) varying;
+	dcl     (k1, k2)		 fixed bin;		/* token kinds		*/
+	dcl     (v1, v2)		 fixed bin;		/* their values		*/
+	dcl     (o1, o2)		 fixed bin;		/* ordinals, 0 if none	*/
+	dcl     (k, n)		 fixed bin;
+
+	dcl     T_NONE		 fixed bin internal static options (constant) init (0);
+	dcl     T_STAR		 fixed bin internal static options (constant) init (1);
+	dcl     T_NUM		 fixed bin internal static options (constant) init (2);
+	dcl     T_MONTH		 fixed bin internal static options (constant) init (3);
+	dcl     T_DOW		 fixed bin internal static options (constant) init (4);
+	dcl     T_EASTER		 fixed bin internal static options (constant) init (5);
+
+	spec_kind = SPEC_NONE;
+	spec_month, spec_day, spec_dow, spec_ord, spec_offset = 0;
+
+/* a slash separates the two tokens as a blank does */
+
+	s = translate (P_field, " ", "/");
+	s = ltrim (rtrim (s));
+	if length (s) = 0 then return;
+
+	t1 = first_word (s);
+	s = ltrim (after_word (s));
+	t2 = first_word (s);
+	s = ltrim (after_word (s));
+	if length (s) > 0 then return;		/* three tokens: not a date	*/
+
+	call classify (t1, k1, v1, o1);
+	if k1 = T_NONE then return;
+	if length (t2) = 0
+	then do;
+		k2 = T_NONE;
+		v2, o2 = 0;
+	     end;
+	else do;
+		call classify (t2, k2, v2, o2);
+		if k2 = T_NONE then return;
+	     end;
+
+/* one token */
+
+	if k2 = T_NONE then do;
+		if k1 = T_MONTH then do;
+			spec_kind = SPEC_MD;
+			spec_month = v1;
+			spec_day = 1;		/* a month alone is its first	*/
+		     end;
+		else if k1 = T_DOW then
+		     if o1 = 0
+		     then do;
+			     spec_kind = SPEC_DOW;
+			     spec_dow = v1;
+			end;
+		     else do;
+			     spec_kind = SPEC_NTH;
+			     spec_month = 0;		/* every month		*/
+			     spec_dow = v1;
+			     spec_ord = o1;
+			end;
+		else if k1 = T_EASTER then do;
+			spec_kind = SPEC_EASTER;
+			spec_offset = v1;
+		     end;
+		return;
+	     end;
+
+/* two tokens */
+
+	if k1 = T_MONTH & k2 = T_NUM then do;
+		spec_kind = SPEC_MD;
+		spec_month = v1;
+		spec_day = v2;
+	     end;
+	else if k1 = T_NUM & k2 = T_MONTH then do;
+		spec_kind = SPEC_MD;
+		spec_month = v2;
+		spec_day = v1;
+	     end;
+	else if k1 = T_NUM & k2 = T_NUM then do;
+		spec_kind = SPEC_MD;
+		spec_month = v1;			/* two numbers are month,	*/
+		spec_day = v2;			/* then day			*/
+	     end;
+	else if k1 = T_STAR & k2 = T_NUM then do;
+		spec_kind = SPEC_DAY;
+		spec_day = v2;
+	     end;
+	else if k1 = T_NUM & k2 = T_STAR then do;
+		spec_kind = SPEC_DAY;
+		spec_day = v1;
+	     end;
+	else if k2 = T_DOW then do;
+		spec_kind = SPEC_NTH;
+		spec_dow = v2;
+		if o2 = 0 then spec_ord = 1; else spec_ord = o2;
+		if k1 = T_MONTH then spec_month = v1;
+		else if k1 = T_NUM then spec_month = v1;
+		else if k1 = T_STAR then spec_month = 0;
+		else spec_kind = SPEC_NONE;
+	     end;
+
+	if spec_kind = SPEC_MD then
+	     if spec_month < 1 | spec_month > 12 | spec_day < 1 | spec_day > 31
+	     then spec_kind = SPEC_NONE;
+	if spec_kind = SPEC_DAY then
+	     if spec_day < 1 | spec_day > 31 then spec_kind = SPEC_NONE;
+
+	return;
+
+/* classify: what one token is */
+
+classify:
+     procedure (P_tok, P_kind, P_value, P_ord);
+
+	dcl     P_tok		 char (*) varying;
+	dcl     (P_kind, P_value, P_ord) fixed bin;
+	dcl     t			 char (32) varying;
+	dcl     base		 char (32) varying;
+	dcl     sgn		 char (1);
+	dcl     (c, d, e, f)	 fixed bin;
+	dcl     v			 fixed bin (35);
+	dcl     ec2		 fixed bin (35);
+
+	P_kind = T_NONE;
+	P_value, P_ord = 0;
+
+	t = lowercase (P_tok);
+	do while (length (t) > 0);			/* a trailing period or	*/
+	     if substr (t, length (t), 1) = "."	/* comma is decoration	*/
+		| substr (t, length (t), 1) = ","
+	     then t = substr (t, 1, length (t) - 1);
+	     else go to TRIMMED;
+	end;
+TRIMMED:
+	if length (t) = 0 then return;
+
+	if t = "*" then do;
+		P_kind = T_STAR;
+		return;
+	     end;
+
+	if verify (t, DIGITS) = 0 then do;
+		v = cv_dec_check_ ((t), ec2);
+		if ec2 = 0 then do;
+			P_kind = T_NUM;
+			P_value = v;
+		     end;
+		return;
+	     end;
+
+	do c = 1 to 12;				/* a month name		*/
+	     if t = MONTH_NAMES (c) then do;
+		     P_kind = T_MONTH;
+		     P_value = c;
+		     return;
+		end;
+	     if length (t) = 3 then
+		if t = substr (MONTH_NAMES (c), 1, 3) then do;
+			P_kind = T_MONTH;
+			P_value = c;
+			return;
+		     end;
+	end;
+
+/* a weekday, perhaps with an ordinal word or a signed number after it */
+
+	base = t;
+	do c = 1 to 6;
+	     d = length (ORD_NAMES (c));
+	     if length (base) > d then
+		if substr (base, length (base) - d + 1) = ORD_NAMES (c) then do;
+			P_ord = ORD_VALUES (c);
+			base = substr (base, 1, length (base) - d);
+			go to HAVE_ORD;
+		     end;
+	end;
+	e = verify (base, LOWER);			/* a sign ends the name	*/
+	if e > 1 then do;
+	     sgn = substr (base, e, 1);
+	     if sgn = "+" | sgn = "-" then do;
+		     if verify (substr (base, e + 1), DIGITS) = 0
+			& length (base) > e then do;
+			     v = cv_dec_check_ ((substr (base, e + 1)), ec2);
+			     if ec2 = 0 then do;
+				     if sgn = "-" then P_ord = -v;
+				     else P_ord = v;
+				     base = substr (base, 1, e - 1);
+				end;
+			end;
+		end;
+	end;
+HAVE_ORD:
+	do c = 1 to 7;
+	     if base = DAY_NAMES (c) then do;
+		     P_kind = T_DOW;
+		     P_value = c;
+		     return;
+		end;
+	     if length (base) = 3 then
+		if base = substr (DAY_NAMES (c), 1, 3) then do;
+			P_kind = T_DOW;
+			P_value = c;
+			return;
+		     end;
+	end;
+
+/* Easter, perhaps with a signed offset */
+
+	if length (t) >= 6 then
+	     if substr (t, 1, 6) = "easter" then do;
+		     P_kind = T_EASTER;
+		     P_value = 0;
+		     if length (t) > 6 then do;
+			f = 7;
+			sgn = substr (t, f, 1);
+			if sgn = "+" | sgn = "-" then
+			     if verify (substr (t, f + 1), DIGITS) = 0
+				& length (t) > f then do;
+				     v = cv_dec_check_ ((substr (t, f + 1)), ec2);
+				     if ec2 = 0 then
+					if sgn = "-" then P_value = -v;
+					else P_value = v;
+				end;
+			end;
+		     return;
+		end;
+
+	return;
+
+     end classify;
+
+     end parse_field;
+
+/* spec_matches: does the parsed field name window day K? */
+
+spec_matches:
+     procedure (P_k) returns (bit (1) aligned);
+
+	dcl     P_k		 fixed bin;
+	dcl     (y, m, d, w, n)	 fixed bin;
+	dcl     nn		 fixed bin (35);
+
+	if spec_kind = SPEC_NONE then return ("0"b);
+
+	y = window (P_k).wyear;
+	m = window (P_k).wmonth;
+	d = window (P_k).wday;
+	w = window (P_k).wdow;
+	nn = window (P_k).daynum;
+
+	if spec_kind = SPEC_MD then
+	     if m = spec_month & d = spec_day
+	     then return ("1"b);
+	     else return ("0"b);
+
+	if spec_kind = SPEC_DAY then
+	     if d = spec_day then return ("1"b); else return ("0"b);
+
+	if spec_kind = SPEC_DOW then
+	     if w = spec_dow then return ("1"b); else return ("0"b);
+
+	if spec_kind = SPEC_EASTER then
+	     if nn = easter_day (y) + spec_offset
+	     then return ("1"b);
+	     else return ("0"b);
+
+	if spec_kind = SPEC_NTH then do;
+	     if spec_month ^= 0 then
+		if spec_month ^= m then return ("0"b);
+	     if nn = nth_weekday (y, m, spec_dow, spec_ord)
+	     then return ("1"b);
+	     else return ("0"b);
+	end;
+
+	return ("0"b);
+
+     end spec_matches;
+
+/* The day arithmetic.  Days are numbered from 1970-01-01, which is day 0 and
+   was a Thursday.  Howard Hinnant's civil_from_days and days_from_civil,
+   which are exact for any proleptic Gregorian date; the era is positive for
+   every year this program accepts, so PL/I's truncating divide agrees with
+   the floor division they are written for. */
+
+days_from_civil:
+     procedure (P_y, P_m, P_d) returns (fixed bin (35));
+
+	dcl     (P_y, P_m, P_d)	 fixed bin;
+	dcl     (y, era, yoe, doy, doe) fixed bin (35);
+	dcl     mp		 fixed bin;
+
+	y = P_y;
+	if P_m <= 2 then y = y - 1;
+	era = divide (y, 400, 35, 0);
+	yoe = y - era * 400;
+	if P_m > 2 then mp = P_m - 3; else mp = P_m + 9;
+	doy = divide (153 * mp + 2, 5, 35, 0) + P_d - 1;
+	doe = yoe * 365 + divide (yoe, 4, 35, 0) - divide (yoe, 100, 35, 0) + doy;
+	return (era * 146097 + doe - 719468);
+
+     end days_from_civil;
+
+civil_from_days:
+     procedure (P_n, P_y, P_m, P_d);
+
+	dcl     P_n		 fixed bin (35);
+	dcl     (P_y, P_m, P_d)	 fixed bin;
+	dcl     (z, era, doe, yoe, y, doy) fixed bin (35);
+	dcl     mp		 fixed bin;
+
+	z = P_n + 719468;
+	era = divide (z, 146097, 35, 0);
+	doe = z - era * 146097;
+	yoe = divide (doe - divide (doe, 1460, 35, 0) + divide (doe, 36524, 35, 0)
+	     - divide (doe, 146096, 35, 0), 365, 35, 0);
+	y = yoe + era * 400;
+	doy = doe - (365 * yoe + divide (yoe, 4, 35, 0) - divide (yoe, 100, 35, 0));
+	mp = divide (5 * doy + 2, 153, 17, 0);
+	P_d = doy - divide (153 * mp + 2, 5, 35, 0) + 1;
+	if mp < 10 then P_m = mp + 3; else P_m = mp - 9;
+	if P_m <= 2 then P_y = y + 1; else P_y = y;
+
+     end civil_from_days;
+
+dow_of:
+     procedure (P_n) returns (fixed bin);
+
+/* 1 = Monday through 7 = Sunday, as decode_clock_value_ returns.  Day 0 is
+   1970-01-01, a Thursday, so day 0 is 4. */
+
+	dcl     P_n		 fixed bin (35);
+
+	return (mod (P_n + 3, 7) + 1);
+
+     end dow_of;
+
+nth_weekday:
+     procedure (P_y, P_m, P_w, P_n) returns (fixed bin (35));
+
+/* The day number of the P_n'th weekday P_w in month P_m of year P_y.  A
+   positive P_n counts from the start of the month, a negative one from its
+   end, so -1 is the last. */
+
+	dcl     (P_y, P_m, P_w, P_n)	 fixed bin;
+	dcl     (first, last)	 fixed bin (35);
+	dcl     delta		 fixed bin;
+	dcl     (ny, nm)		 fixed bin;
+
+	if P_n > 0 then do;
+		first = days_from_civil (P_y, P_m, 1);
+		delta = mod (P_w - dow_of (first), 7);
+		return (first + delta + 7 * (P_n - 1));
+	     end;
+
+	if P_m = 12 then do;
+		ny = P_y + 1;
+		nm = 1;
+	     end;
+	else do;
+		ny = P_y;
+		nm = P_m + 1;
+	     end;
+	last = days_from_civil (ny, nm, 1) - 1;
+	delta = mod (dow_of (last) - P_w, 7);
+	return (last - delta + 7 * (P_n + 1));
+
+     end nth_weekday;
+
+easter_day:
+     procedure (P_y) returns (fixed bin (35));
+
+/* Gregorian Easter, the anonymous Gregorian computus. */
+
+	dcl     P_y		 fixed bin;
+	dcl     (a, b, c, d, e, f, g, h, i, k, l, m, mo, da) fixed bin;
+
+	a = mod (P_y, 19);
+	b = divide (P_y, 100, 17, 0);
+	c = mod (P_y, 100);
+	d = divide (b, 4, 17, 0);
+	e = mod (b, 4);
+	f = divide (b + 8, 25, 17, 0);
+	g = divide (b - f + 1, 3, 17, 0);
+	h = mod (19 * a + b - d - g + 15, 30);
+	i = divide (c, 4, 17, 0);
+	k = mod (c, 4);
+	l = mod (32 + 2 * e + 2 * i - h - k, 7);
+	m = divide (a + 11 * h + 22 * l, 451, 17, 0);
+	mo = divide (h + l - 7 * m + 114, 31, 17, 0);
+	da = mod (h + l - 7 * m + 114, 31) + 1;
+	return (days_from_civil (P_y, mo, da));
+
+     end easter_day;
+
+%include access_mode_values;
+%include terminate_file;
+
+     end unix_calendar;

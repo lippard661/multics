@@ -28,3 +28,8 @@ Dense9 file support
 Include file:
 * secure_hash_state.incl.pl1*
 
+Not in standard Multics (can be used with calendar.Multics, listed under MulticsOnUnix),
+OpenBSD-style calendar that also supports archives and a "calendar" search path; the
+calendars to be included are specified in [hd]>PersonID.calendar:
+* unix_calendar.pl1
+* unix_calendar.info
